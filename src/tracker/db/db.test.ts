@@ -1,0 +1,208 @@
+import { afterAll, describe, expect, it } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openTrackerDb } from "./open";
+import { migrate, migrateWithConsent, MIGRATIONS } from "./migrate";
+import { getCoverage, recordCoverage } from "./repositories/coverage";
+
+/**
+ * Runs against real FILES in a temp dir, not `:memory:` — an in-memory database reports
+ * `journal_mode = memory` and cannot be reopened read-only, so it would prove neither of the
+ * things that matter here.
+ */
+const dir = mkdtempSync(join(tmpdir(), "tracker-db-"));
+afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+let counter = 0;
+const freshPath = () => join(dir, `chain-${counter++}.db`);
+
+const pragma = (db: ReturnType<typeof openTrackerDb>, name: string) =>
+  Object.values(db.query(`PRAGMA ${name}`).get() as Record<string, unknown>)[0];
+
+describe("openTrackerDb", () => {
+  it("applies the four pragmas on a writer handle", () => {
+    const db = openTrackerDb(freshPath(), { busyTimeoutMs: 1234 });
+    expect(pragma(db, "journal_mode")).toBe("wal");
+    expect(pragma(db, "synchronous")).toBe(1); // NORMAL
+    expect(pragma(db, "busy_timeout")).toBe(1234);
+    expect(pragma(db, "foreign_keys")).toBe(1);
+    db.close();
+  });
+
+  it("creates the parent directory", () => {
+    const db = openTrackerDb(join(dir, "nested", "deeper", "eth.db"));
+    expect(pragma(db, "journal_mode")).toBe("wal");
+    db.close();
+  });
+
+  it("gives other processes a handle that can read but not write", () => {
+    const path = freshPath();
+    const writer = openTrackerDb(path);
+    migrate(writer);
+    recordCoverage(writer, "s", { from: 1n, to: 9n });
+
+    const reader = openTrackerDb(path, { readonly: true });
+    expect(getCoverage(reader, "s")).toEqual([{ from: 1n, to: 9n }]);
+    expect(pragma(reader, "journal_mode")).toBe("wal"); // inherited from the file
+    expect(() => recordCoverage(reader, "s", { from: 20n, to: 30n })).toThrow();
+
+    reader.close();
+    writer.close();
+  });
+});
+
+describe("migrate", () => {
+  it("applies cleanly to an empty database and creates every table", () => {
+    const db = openTrackerDb(freshPath());
+    expect(migrate(db)).toEqual(MIGRATIONS.map((m) => m.id));
+
+    const tables = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+      .all()
+      .map((row) => row.name);
+    expect(tables).toEqual([
+      "checkpoint_batches",
+      "checkpoints",
+      "coverage",
+      "cursors",
+      "pools",
+      "schema_migrations",
+      "tokens",
+      "whitelist_entries",
+    ]);
+    db.close();
+  });
+
+  it("is a no-op the second time, including across a reopen", () => {
+    const path = freshPath();
+    const first = openTrackerDb(path);
+    migrate(first);
+    expect(migrate(first)).toEqual([]);
+    first.close();
+
+    const second = openTrackerDb(path);
+    expect(migrate(second)).toEqual([]);
+    second.close();
+  });
+
+  it("rolls a failing migration back entirely and does not record it", () => {
+    const db = openTrackerDb(freshPath());
+    const broken = {
+      id: MIGRATIONS.at(-1)!.id + 1,
+      name: "broken",
+      sql: "CREATE TABLE half_done (x INTEGER); CREATE TABLE pools (x INTEGER);", // pools exists
+    };
+    expect(() => migrate(db, [...MIGRATIONS, broken])).toThrow();
+
+    const names = db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all()
+      .map((row) => row.name);
+    expect(names).not.toContain("half_done");
+    expect(db.query("SELECT id FROM schema_migrations ORDER BY id").all()).toEqual(MIGRATIONS.map(({ id }) => ({ id })));
+    db.close();
+  });
+
+  it("enforces the schema's own invariants", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    expect(() =>
+      db.query("INSERT INTO coverage (stream_id, from_block, to_block) VALUES ('s', 10, 9)").run()
+    ).toThrow();
+    const insertRole = (role: string) =>
+      db
+        .query(
+          "INSERT INTO whitelist_entries (chain, address, source, role, first_seen, last_seen, active) " +
+            "VALUES ('ETH', '0x00', ?, ?, 0, 0, 1)"
+        )
+        .run(role, role);
+    expect(() => insertRole("hub")).not.toThrow(); // the statement itself is valid…
+    expect(() => insertRole("whatever")).toThrow(); // …so this failure is the CHECK on role
+    db.close();
+  });
+});
+
+describe("migrateWithConsent", () => {
+  const next = { id: MIGRATIONS.at(-1)!.id + 1, name: "next", sql: "CREATE TABLE next_table (x INTEGER);" };
+  const tables = (db: ReturnType<typeof openTrackerDb>) =>
+    db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name);
+
+  it("initialises a new database without asking", () => {
+    const db = openTrackerDb(freshPath());
+    expect(migrateWithConsent(db, { allowed: false })).toEqual(MIGRATIONS.map(({ id }) => id));
+    db.close();
+  });
+
+  it("REFUSES to migrate a database that already holds data, names what is pending, and changes nothing", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    expect(() => migrateWithConsent(db, { allowed: false, migrations: [...MIGRATIONS, next] }))
+      .toThrow(`${next.id} (next)`);
+    expect(tables(db)).not.toContain("next_table");
+    db.close();
+  });
+
+  it("migrates it once the operator allows", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    expect(migrateWithConsent(db, { allowed: true, migrations: [...MIGRATIONS, next] })).toEqual([next.id]);
+    expect(tables(db)).toContain("next_table");
+    db.close();
+  });
+
+  it("needs no consent when nothing is pending", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    expect(migrateWithConsent(db, { allowed: false })).toEqual([]);
+    db.close();
+  });
+});
+
+describe("coverage repository", () => {
+  it("stores merged intervals, so adjacent scans collapse into one row", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    recordCoverage(db, "v2:uniswap:PairCreated", { from: 100n, to: 199n });
+    recordCoverage(db, "v2:uniswap:PairCreated", { from: 300n, to: 399n });
+    expect(recordCoverage(db, "v2:uniswap:PairCreated", { from: 200n, to: 299n })).toEqual([
+      { from: 100n, to: 399n },
+    ]);
+    expect(db.query("SELECT COUNT(*) AS n FROM coverage").get()).toEqual({ n: 1 });
+    db.close();
+  });
+
+  it("keeps streams independent", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    recordCoverage(db, "a", { from: 1n, to: 5n });
+    recordCoverage(db, "b", { from: 6n, to: 9n });
+    expect(getCoverage(db, "a")).toEqual([{ from: 1n, to: 5n }]);
+    expect(getCoverage(db, "b")).toEqual([{ from: 6n, to: 9n }]);
+    db.close();
+  });
+
+  it("joins an outer transaction — a rolled-back window leaves coverage untouched", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    recordCoverage(db, "s", { from: 1n, to: 5n });
+
+    expect(() =>
+      db.transaction(() => {
+        recordCoverage(db, "s", { from: 6n, to: 9n });
+        throw new Error("crash before the cursor advanced");
+      })()
+    ).toThrow("crash before the cursor advanced");
+
+    expect(getCoverage(db, "s")).toEqual([{ from: 1n, to: 5n }]);
+    db.close();
+  });
+
+  it("round-trips block numbers beyond 32 bits", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    recordCoverage(db, "s", { from: 5_000_000_000n, to: 5_000_000_100n });
+    expect(getCoverage(db, "s")).toEqual([{ from: 5_000_000_000n, to: 5_000_000_100n }]);
+    db.close();
+  });
+});

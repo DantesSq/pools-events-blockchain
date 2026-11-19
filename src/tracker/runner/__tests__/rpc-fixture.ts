@@ -1,0 +1,73 @@
+import { mock } from "bun:test";
+import { appendFileSync } from "node:fs";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, multicall3Abi, toHex, type Address } from "viem";
+import { getChainConfig } from "@/chains";
+import { hash, initializeLog, pairLog, v2, v4 } from "../../discovery/__tests__/creation-fixtures";
+
+const originalConfig = getChainConfig;
+mock.module("@/chains", () => ({ getChainConfig: (chain: string) => {
+  const config = originalConfig(chain);
+  return { ...config, reorgDepth: 3, pollIntervalMs: 10, getLogs: { ...config.getLogs, initialRange: 30_000_000, maxRange: 30_000_000 },
+    rpcs: config.rpcs.map((rpc) => ({ ...rpc, maxRequestsPerSecond: 10_000,
+      measured: { ...rpc.measured, maxLogsRangeBySparseTopic: 30_000_000, maxLogsRangeByAddress: 30_000_000 } })) };
+} }));
+const pin = v4.deployBlock + 100n;
+const scenario = process.env.RUNNER_TEST_SCENARIO;
+
+function pairCount(factory: Address) {
+  return encodeAbiParameters([{ type: "uint256" }], [scenario === "bad-count" ? 2n : factory.toLowerCase() === v2.target.sourceAddress ? 1n : 0n]);
+}
+let logReads = 0;
+let headPolls = 0;
+/** one refusal per endpoint that serves logs: the pool has tried them all when the cycle fails */
+const rateLimitedLogReads = originalConfig("ETH").rpcs.filter((rpc) => rpc.roles.includes("logs")).length;
+globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+  const body = JSON.parse(String(init?.body));
+  const requests = Array.isArray(body) ? body : [body];
+  const replies = await Promise.all(requests.map(async (request: any) => {
+    appendFileSync("rpc-audit.jsonl", JSON.stringify({ method: request.method, params: request.params }) + "\n");
+    const reply = (result: unknown) => ({ jsonrpc: "2.0", id: request.id, result });
+    switch (request.method) {
+      case "eth_blockNumber": return reply(toHex(pin + 32n));
+      case "eth_getBlockByHash": {
+        const number = [pin + 31n, pin + 30n, pin + 29n].find((n) => hash(`block:${n}`) === request.params[0]);
+        if (number === undefined) throw new Error("Unknown fixture parent");
+        return reply({ number: toHex(number), hash: hash(`block:${number}`), parentHash: hash(`block:${number - 1n}`), transactions: [] });
+      }
+      case "eth_getBlockByNumber": {
+        const latest = request.params[0] === "latest";
+        // the second head poll opens the second cycle: v2 already holds a stream to checkpoint on the way out
+        if (latest && ++headPolls === 2 && scenario === "SIGTERM-second-cycle") { process.kill(process.pid, "SIGTERM"); await Bun.sleep(20); }
+        const number = latest ? pin + 32n : BigInt(request.params[0]);
+        return reply({ number: toHex(number), hash: hash(`block:${number}`), parentHash: hash(`block:${number - 1n}`), transactions: [] });
+      }
+      case "eth_call": {
+        // the runner reads every factory's allPairsLength in one aggregate3 multicall
+        const { args } = decodeFunctionData({ abi: multicall3Abi, data: request.params[0].data });
+        const calls = args[0] as readonly { target: Address }[];
+        return reply(encodeFunctionResult({ abi: multicall3Abi, functionName: "aggregate3",
+          result: calls.map((call) => ({ success: true, returnData: pairCount(call.target) })) }));
+      }
+      case "eth_getLogs": {
+        logReads++;
+        if (scenario === "stuck-stream") return { jsonrpc: "2.0", id: request.id, error: { code: -32005, message: "too many results" } };
+        // every endpoint refuses the first cycle's log read; later reads are answered
+        if (scenario === "rate-limited-first-cycle" && logReads <= rateLimitedLogReads) return { jsonrpc: "2.0", id: request.id, error: { code: 429, message: "Too Many Requests" } };
+        if (scenario === "SIGTERM" && logReads === 1) { process.kill(process.pid, "SIGTERM"); await Bun.sleep(20); }
+        // head discovery asks for every registered deployment at once; the fixture holds one v2 pair and one v4 pool at the pin
+        const filter = request.params[0];
+        // a query by topic alone (the v2 and v3 state streams) finds no state logs in the fixture
+        if (!filter.address) return reply([]);
+        const requested = new Set([filter.address].flat().map((entry: string) => entry.toLowerCase()));
+        const from = BigInt(filter.fromBlock ?? 0);
+        const to = BigInt(filter.toBlock ?? pin);
+        const entries = [pairLog({ blockNumber: pin }), initializeLog({ blockNumber: pin, logIndex: 1 })]
+          .filter((entry) => requested.has(entry.address.toLowerCase()) && entry.blockNumber >= from && entry.blockNumber <= to);
+        return reply(entries.map((entry) => ({ ...entry, blockNumber: toHex(entry.blockNumber),
+          logIndex: toHex(entry.logIndex), transactionIndex: toHex(entry.transactionIndex) })));
+      }
+      default: throw new Error(`Unexpected RPC ${request.method}`);
+    }
+  }));
+  return new Response(JSON.stringify(Array.isArray(body) ? replies : replies[0]), { headers: { "content-type": "application/json" } });
+}) as typeof fetch;

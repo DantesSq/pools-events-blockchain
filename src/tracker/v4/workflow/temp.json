@@ -1,0 +1,150 @@
+{
+ "temporaryDatabases": true,
+ "maxRequests": 5000,
+ "followSeconds": 900,
+ "tokens": 408,
+ "registryPools": 13074,
+ "eligiblePools": 11439,
+ "estimatedSnapshotRequestsBeforeTicks": 431,
+ "snapshots": [
+  {
+   "reason": "start",
+   "cursor": {
+    "number": "26185300",
+    "hash": "0x27d398835153e4c5060b75e9eb1313585785bf16567799ffeb85571cfee1ce34"
+   },
+   "requests": 425,
+   "seconds": 103.655,
+   "pools": {
+    "admitted": 10625,
+    "resynced": 0,
+    "rebanded": 0,
+    "evicted": 0,
+    "failed": 814,
+    "eligible": 11439
+   }
+  }
+ ],
+ "totals": {
+  "cycles": 56,
+  "processed": 55,
+  "appliedLogs": 326,
+  "admitted": 814,
+  "resynced": 0,
+  "rebanded": 3459,
+  "evicted": 0,
+  "failedReads": 34
+ },
+ "stepErrors": [],
+ "followRequests": 948,
+ "followByMethod": {
+  "eth_getBlockByNumber": 169,
+  "eth_getBlockByHash": 83,
+  "eth_call": 622,
+  "eth_getLogs": 74
+ },
+ "finalBlock": "26185374",
+ "blocksFollowed": "74",
+ "trackedPools": 11439,
+ "comparedPools": 11439,
+ "withLiquidity": 1809,
+ "bandTicks": 8500,
+ "changedByLogs": 937,
+ "unread": 513,
+ "canonicalBefore": true,
+ "canonicalAfter": true,
+ "quotesCompared": 20,
+ "wrongQuotes": 0,
+ "requests": {
+  "follow": 948,
+  "conformance": 451,
+  "total": 1399,
+  "byMethod": {
+   "eth_getBlockByNumber": 171,
+   "eth_getBlockByHash": 83,
+   "eth_call": 1071,
+   "eth_getLogs": 74
+  }
+ }
+}
+mismatch kinds {
+  unread: 513,
+}
+quotes 0x21c67e77 0->1 ticks 404 crossed 7 walk 44517122610 quoted 44517122610
+0x21c67e77 1->0 ticks 404 crossed 7 walk 17799221713876280309 quoted 17799221713876280309
+0x72331fcb 0->1 ticks 313 crossed 8 walk 72493110576 quoted 72493110576
+0x72331fcb 1->0 ticks 313 crossed 4 walk 28953933693951022133 quoted 28953933693951022133
+0xdce63943 0->1 ticks 311 crossed 1 walk 655940626483 quoted 655940626483
+0xdce63943 1->0 ticks 311 crossed 2 walk 262241608499556025691 quoted 262241608499556025691
+0x053f6a47 0->1 ticks 229 crossed 1 walk 11436300029632119109303 quoted 11436300029632119109303
+0x053f6a47 1->0 ticks 229 crossed 2 walk 34628478076444969025 quoted 34628478076444969025
+0x54c72c46 0->1 ticks 218 crossed 2 walk 305890192 quoted 305890192
+0x54c72c46 1->0 ticks 218 crossed 1 walk 101576611617307292631 quoted 101576611617307292631
+0x50b00c1a 0->1 ticks 216 crossed 1 walk 1340001725476 quoted 1340001725476
+0x50b00c1a 1->0 ticks 216 crossed 2 walk 535023566906602642920 quoted 535023566906602642920
+0xb98437c7 0->1 ticks 179 crossed 2 walk 181141901862 quoted 181141901862
+0xb98437c7 1->0 ticks 179 crossed 2 walk 218170360 quoted 218170360
+0xb2b56189 0->1 ticks 176 crossed 3 walk 3249185477233168674719 quoted 3249185477233168674719
+0xb2b56189 1->0 ticks 176 crossed 1 walk 16750539493669431889 quoted 16750539493669431889
+0x599326d9 0->1 ticks 154 crossed 5 walk 888899370 quoted 888899370
+0x599326d9 1->0 ticks 154 crossed 7 walk 294206893163261636543 quoted 294206893163261636543
+0x9a5c1d2f 0->1 ticks 147 crossed 2 walk 12451974382 quoted 12451974382
+0x9a5c1d2f 1->0 ticks 147 crossed 0 walk 1643173181440665290947 quoted 1643173181440665290947
+endpoints [
+  {
+    url: "https://rpc.mevblocker.io",
+    requests: 933,
+    failures: undefined,
+    byMethod: {
+      eth_getBlockByNumber: 115,
+      eth_getBlockByHash: 83,
+      eth_call: 661,
+      eth_getLogs: 74,
+    },
+    state: undefined,
+  }, {
+    url: "https://eth.drpc.org",
+    requests: 395,
+    failures: undefined,
+    byMethod: {
+      eth_getBlockByNumber: 56,
+      eth_call: 339,
+    },
+    state: undefined,
+  }, {
+    url: "https://eth-mainnet.public.blastapi.io",
+    requests: 71,
+    failures: undefined,
+    byMethod: {
+      eth_call: 71,
+    },
+    state: undefined,
+  }, {
+    url: "https://ethereum-rpc.publicnode.com",
+    requests: 0,
+    failures: undefined,
+    byMethod: {},
+    state: undefined,
+  }, {
+    url: "https://1rpc.io/eth",
+    requests: 0,
+    failures: undefined,
+    byMethod: {},
+    state: undefined,
+  }
+]
+streams [
+  {
+    id: "state:v4:0x000000000004444c5dc75cb358380d2e3de08a90",
+    polls: 55,
+    appliedLogs: 326,
+    errors: {},
+    pages: 74,
+  }, {
+    id: "head",
+    polls: 56,
+    appliedLogs: 0,
+    errors: {},
+    pages: 0,
+  }
+]

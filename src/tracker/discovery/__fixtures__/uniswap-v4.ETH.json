@@ -1,0 +1,322 @@
+{
+  "recordedAt": "2026-09-19T22:59:05.179Z",
+  "chain": "ETH",
+  "family": "v4",
+  "protocol": "uniswap",
+  "schemaFlavour": "v4-fee-field",
+  "sourceAddress": "0x000000000004444c5dc75cb358380d2e3de08a90",
+  "deployBlock": "21688329",
+  "head": "26014693",
+  "pin": {
+    "number": "26014660",
+    "hash": "0x67672859d776fb9b14be5a505fb826ccd53a089fb1b9bb1b75a7125e9b791a4e"
+  },
+  "pageSize": 5,
+  "exchanges": [
+    {
+      "query": "query Meta { _meta { block { number } hasIndexingErrors } }",
+      "data": {
+        "_meta": {
+          "block": {
+            "number": 26014692
+          },
+          "hasIndexingErrors": false
+        }
+      }
+    },
+    {
+      "query": "query Schema { __type(name: \"Pool\") { fields { name } } }",
+      "data": {
+        "__type": {
+          "fields": [
+            {
+              "name": "id"
+            },
+            {
+              "name": "name"
+            },
+            {
+              "name": "token0"
+            },
+            {
+              "name": "token1"
+            },
+            {
+              "name": "fee"
+            },
+            {
+              "name": "tickSpacing"
+            },
+            {
+              "name": "hooks"
+            },
+            {
+              "name": "sqrtPriceX96"
+            },
+            {
+              "name": "tick"
+            },
+            {
+              "name": "observationIndex"
+            },
+            {
+              "name": "liquidity"
+            },
+            {
+              "name": "holders"
+            },
+            {
+              "name": "token0Price"
+            },
+            {
+              "name": "token1Price"
+            },
+            {
+              "name": "totalValueLockedToken0"
+            },
+            {
+              "name": "totalValueLockedToken1"
+            },
+            {
+              "name": "totalValueLockedETH"
+            },
+            {
+              "name": "totalValueLockedUSD"
+            },
+            {
+              "name": "totalValueLockedUSDUntracked"
+            },
+            {
+              "name": "volumeToken0"
+            },
+            {
+              "name": "volumeToken1"
+            },
+            {
+              "name": "volumeUSD"
+            },
+            {
+              "name": "untrackedVolumeUSD"
+            },
+            {
+              "name": "feesUSDUntracked"
+            },
+            {
+              "name": "collectedFeesToken0"
+            },
+            {
+              "name": "collectedFeesToken1"
+            },
+            {
+              "name": "collectedFeesUSD"
+            },
+            {
+              "name": "uncollectedFeesToken0"
+            },
+            {
+              "name": "uncollectedFeesToken1"
+            },
+            {
+              "name": "uncollectedFeesUSD"
+            },
+            {
+              "name": "totalFeesUSD"
+            },
+            {
+              "name": "txCount"
+            },
+            {
+              "name": "createdAtTimestamp"
+            },
+            {
+              "name": "createdAtBlockNumber"
+            },
+            {
+              "name": "feeGrowthGlobal0X128"
+            },
+            {
+              "name": "feeGrowthGlobal1X128"
+            },
+            {
+              "name": "apr24h"
+            },
+            {
+              "name": "apr7d"
+            },
+            {
+              "name": "apr30d"
+            },
+            {
+              "name": "apr90d"
+            },
+            {
+              "name": "apr180d"
+            },
+            {
+              "name": "apr365d"
+            },
+            {
+              "name": "priceDivergence"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "query": "query Page($first: Int!, $after: ID!, $from: String!, $block: Int!) {\n        rows: pools(\n          first: $first, orderBy: id, orderDirection: asc,\n          where: { id_gt: $after, createdAtBlockNumber_gte: $from },\n          block: { number: $block }\n        ) { id token0 { id } token1 { id } fee tickSpacing hooks createdAtBlockNumber }\n      }",
+      "variables": {
+        "first": 5,
+        "after": "",
+        "from": "21688329",
+        "block": 26014660
+      },
+      "data": {
+        "rows": [
+          {
+            "id": "0x00001041a07bd8bacadf98d1faa9e254708e1409ebd809fc384812213c9c31b6",
+            "token0": {
+              "id": "0x6c76de483f1752ac8473e2b4983a873991e70da7"
+            },
+            "token1": {
+              "id": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+            },
+            "fee": 22055,
+            "tickSpacing": 221,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "25861798"
+          },
+          {
+            "id": "0x0000b6dc3fa99f1e287a233c50edc6f1668e0ac6500c80d429f442a03449ca51",
+            "token0": {
+              "id": "0x0000000000000000000000000000000000000000"
+            },
+            "token1": {
+              "id": "0xfa1a856cfa3409cfa145fa4e20eb270df3eb21ab"
+            },
+            "fee": 991399,
+            "tickSpacing": 60,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "23672426"
+          },
+          {
+            "id": "0x00012b7a23779b7422da89ef42ca0b96e8a48f8e9d32ee02ee889030d379b194",
+            "token0": {
+              "id": "0x77acc2e1901c2b7c066d58a20199f7a58776053b"
+            },
+            "token1": {
+              "id": "0xa11b2de2299d1850c9b7df4377b7391ad90a06ed"
+            },
+            "fee": 0,
+            "tickSpacing": 10,
+            "hooks": "0x0c1f3d9c84db7b3f9a660e6a0e406808fa642aec",
+            "createdAtBlockNumber": "25807791"
+          },
+          {
+            "id": "0x0001a12f9d2c6111b69ac9296eeb8a272bddf96acbd80f3a43fe7cffd092a26d",
+            "token0": {
+              "id": "0x422f5accc812c396600010f224b320a743695f85"
+            },
+            "token1": {
+              "id": "0x7e996e66e121a8b5ebdf116b9bd3db194d9c7afe"
+            },
+            "fee": 990110,
+            "tickSpacing": 9901,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "25732410"
+          },
+          {
+            "id": "0x0001ce8c40a167340fe31e7ccd0971a316b07c51a6f0e9905f5acb26f031a3ee",
+            "token0": {
+              "id": "0x000000000000012def132e61759048be5b5c6033"
+            },
+            "token1": {
+              "id": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+            },
+            "fee": 88000,
+            "tickSpacing": 50,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "25396911"
+          }
+        ]
+      }
+    },
+    {
+      "query": "query Page($first: Int!, $after: ID!, $from: String!, $block: Int!) {\n        rows: pools(\n          first: $first, orderBy: id, orderDirection: asc,\n          where: { id_gt: $after, createdAtBlockNumber_gte: $from },\n          block: { number: $block }\n        ) { id token0 { id } token1 { id } fee tickSpacing hooks createdAtBlockNumber }\n      }",
+      "variables": {
+        "first": 5,
+        "after": "0x0001ce8c40a167340fe31e7ccd0971a316b07c51a6f0e9905f5acb26f031a3ee",
+        "from": "21688329",
+        "block": 26014660
+      },
+      "data": {
+        "rows": [
+          {
+            "id": "0x0001e0226b92d6b13ea8718f7e40413172f54adc837abd7a8322b0ec047cc277",
+            "token0": {
+              "id": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+            },
+            "token1": {
+              "id": "0xf6a873bae4ba1b304e45df52a4b7d176e1c6a8c4"
+            },
+            "fee": 880000,
+            "tickSpacing": 17600,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "25297649"
+          },
+          {
+            "id": "0x0002ae4e7c30935d74b0e2c074671f2f8e35547a378199a54cc442f225340d12",
+            "token0": {
+              "id": "0xdac17f958d2ee523a2206206994597c13d831ec7"
+            },
+            "token1": {
+              "id": "0xe2616122ed554bd693335e9143c47df187a86ef3"
+            },
+            "fee": 900000,
+            "tickSpacing": 9000,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "25701732"
+          },
+          {
+            "id": "0x000305ccca383aaeee284804e6610b8ff9e42744ba5f3096f959bbbaed1d099c",
+            "token0": {
+              "id": "0x9dcf7f739b8c0270e2fc0cc8d0dabe355a150dba"
+            },
+            "token1": {
+              "id": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+            },
+            "fee": 700000,
+            "tickSpacing": 14000,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "23444425"
+          },
+          {
+            "id": "0x000378f79cd7f877fd0d668dc0d017cee619a59725ba4e525464fd2a24d9ab59",
+            "token0": {
+              "id": "0x0000000000000000000000000000000000000000"
+            },
+            "token1": {
+              "id": "0x5fdf3d0f8d9c5e375aef5b9227129abc5673de06"
+            },
+            "fee": 0,
+            "tickSpacing": 60,
+            "hooks": "0xb741a710e456fc6d7f76c88f5c56b27d05e8a5dc",
+            "createdAtBlockNumber": "25991581"
+          },
+          {
+            "id": "0x0003b21bcedeb07ea9bdc36709e6a626d143d7a442df04177054e5b3f8fbf189",
+            "token0": {
+              "id": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+            },
+            "token1": {
+              "id": "0xf0430bd971ee4a63674a2103e21129e9ccf29686"
+            },
+            "fee": 300000,
+            "tickSpacing": 6000,
+            "hooks": "0x0000000000000000000000000000000000000000",
+            "createdAtBlockNumber": "25351545"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,226 @@
+# Tracker: Phase 3
+
+Phase 3 implementation and validation are complete. On 2026-09-21, checkpoint migration 002
+was applied to ETH.db and one approved discovery cycle completed. V4 production discovery
+remains Uniswap-only. The optional global v4 census is implemented and tested, but its
+production migration and full scan were declined. See `data/phase3-completion.ETH.2026-09-21.json`
+for counts, coverage, migration status and validation evidence.
+
+Log data comes through `LogSource.page(request)`, one page per call; the caller loops from the
+previous page's `to + 1` (readers use no generators). `RangeLogSource` reads adaptive ranges
+(`getLogsPage`); `JournalLogSource` reads the same way for catch-up and, with
+`getLogs.tipByBlockHash` (ETH: on), one `getLogs({ blockHash })` per block for every block whose
+hash the head journal holds. A hash query answers for exactly that block or fails loudly; a
+range query near the head can be answered by a lagging or forked backend with an empty page.
+The F7 run (`data/f7-tip-mode.*`) measured both modes for 150 blocks: no silent losses either
+way, and hash mode costs one request per block where the paired range check costs two.
+State streams read every journaled block by hash. Discovery, 32 blocks behind the head, sets
+`maxBlocksByHash: 2`: a cycle's one or two new blocks go by hash, a longer catch-up by one range page.
+A page read by hash needs no further check. A range page is pinned to block numbers, so the state
+poller re-reads its end header and the head before applying it. When no endpoint knows a journaled
+hash (the block was orphaned after the head poll, or has not reached them), the page fails as
+`head-moved` and the poller retries after the next head poll.
+
+Header questions go to the head journal first (`logs/canonical.ts`: `canonicalHeader`, `checkPin`).
+The journal is the chain as the cycle's head poll verified it; a reorg after that poll is handled by
+the next cycle, through a rollback. The network is asked for a height the journal does not hold, and
+for what is pinned to a block number: a range page, a snapshot batch, a restored checkpoint.
+A timer triggers polling. A future header subscription can trigger the same operation;
+it must not supply logs or advance processing on its own.
+
+## Responsibilities
+
+- `providers/`: viem clients, measured endpoint capabilities, rate limits and failover.
+- `logs/`: adaptive ranges and the bounded canonical-header journal.
+- `discovery/`: registered-deployment creation decoders, resumable registry discovery (`discover`)
+  and head discovery for the runner (`discovery/head.ts`).
+- `census/`: creation candidates from all emitters, stored separately per chain; the `census.ts`
+  tool's alone, the runner does not use it.
+- `state/`: page validation, atomic state application, memory-only undo, freshness and checkpoints.
+- `whitelist/`: the effective token set, merged from the `TokenSource`s in `src/sources/`
+  (manual lists `src/sources/manual/tokens.<CHAIN>.json`; `binance/` for test runs only; exchange
+  and bridge lists later, over Redis) with roles and guards.
+- `v2/`: the v2 family: `Sync` state, reserve snapshots, pair selection, and the workflow that runs
+  them once per head update.
+- `v4/`: PoolManager state kept from `Swap`, `ModifyLiquidity` and `ProtocolFeeUpdated` logs, with
+  a tick band per pool; the StateView snapshot reader, the band rule, pool selection, and the
+  workflow that runs them once per head update. It runs unless `--no-v4`.
+- `v3/`: v3 pool state kept from each pool's own `Swap`, `Mint` and `Burn` logs, with a tick band
+  per pool read from the pool contract; it runs unless `--no-v3`.
+- `metrics/`: per-stream counters and a JSON line every 60 seconds.
+- `runner/`: discovery cycles, head observations, request/time budgets and shutdown.
+
+The runner owns writes to `data/<CHAIN>.db`; `data/<CHAIN>.census.db` belongs to `census.ts`.
+Do not run `discover` against the registry while the runner is writing it.
+
+## Durable positions and recovery
+
+Discovery coverage records scanned creation ranges. State recovery instead uses a complete
+checkpoint at block N, including N's hash and the exact set of tracked pool states and statuses.
+The processing cursor and undo journal are memory-only.
+
+A state stream is one log query. v2's `Sync` is read once for the whole chain, so its stream is
+`v2`; a v4 stream is its PoolManager address. One head tracker per chain serves discovery and
+every stream: the runner polls it once per cycle and hands the same update to each poller.
+
+Pools join a running stream through `poller.admit(read)`: the poller holds its cursor, `read`
+takes snapshots pinned to exactly that block (multicall, in pages), and the batch is admitted.
+`evict` removes pools; `markResyncing` flags state that is no longer trusted. Each tracked pool
+is `synced`, `resyncing` (awaiting a new snapshot; a rollback below its admit block does this)
+or `stale` (the whole stream is behind or in recovery). Untracked registry pools have no status.
+
+Saving a checkpoint atomically writes its batch header and all pool rows. An empty pool set
+still gets a header. Retain the newest three versions per chain/family/stream.
+After a restart, select the newest checkpoint whose hash remains canonical and replay N+1 onward.
+An RPC failure is not evidence of an orphan; corrupt canonical checkpoints fail restoration.
+When no checkpoint is usable, the caller must obtain a new pinned snapshot.
+
+Migration 003 keys checkpoints by stream and stores each pool's status. The v2 workflow
+(`v2/workflow/`) saves one after every snapshot, every `checkpointIntervalBlocks` (ETH: 25), and at
+once when a rollback removes the last saved block. The v4 workflow (`v4/workflow/`) saves on the
+same schedule.
+
+## Discovery and census
+
+The runner discovers pools with `HeadDiscovery` (D41). One `run()` per cycle covers every
+deployment the protocol registries list for the chain, whatever its family, in one `getLogs`:
+every factory and PoolManager address, every distinct creation event. Each deployment's coverage
+end decides its place:
+
+- at or past the pin: `up-to-date`, nothing read;
+- more than `discoveryMaxLagBlocks` behind the pin (per chain; ETH 10,000): `waiting`, nothing read,
+  and the runner's cycle line names it. Catch it up with `discover`;
+- otherwise read: those at the newest common end (the tip group) in one page, those behind them
+  (the catch-up group) in one more page read side by side, one page per group per cycle.
+
+Each deployment commits its part of the page on its own: records, both coverage streams and, for
+v2, the check that `allPairsLength` at the page's end equals the registry's count to that block and
+that the `PairCreated` counts run without a gap. A rejected log or a failed check withholds only
+that deployment (`incomplete`, read again next cycle); the others commit and the runner goes on.
+An endpoint error fails the cycle and it is tried again (D39). A deployment with no coverage
+counts as covered to the block before its deploy block, so one deployed within the lag needs no
+backfill.
+
+V2 census stores factory, pair, token0, token1 and the creation position (block, log index),
+plus scanned ranges. It finds factories nobody registered; it no longer feeds the registry.
+`importV2Census` (projecting a completed census into a registered factory) is kept but has no
+caller since D41. Rows collected before positions were stored are undated until
+`census.ts <CHAIN> v2 --redate` re-reads the chain. Unknown factories stay in the census; coverage
+and parseable events do not verify their deployments.
+
+V4 census separately stores
+manager, PoolId, currencies, fee, tick spacing, hooks and derived hook metadata. Both reuse the
+same Initialize decoder and core PoolId derivation, verifying the ID against `topics[1]`.
+Neither census stores raw logs; the v4 census stores no creation position yet. Chain identity
+comes from its database file.
+The census lower bound is the earliest registered deployment of that family; it does not claim
+to include unknown emitters predating that block.
+
+The first valid unknown-emitter candidate wins. Repeated/conflicting claims are skipped and
+logged. Invalid known-emitter events and page-integrity failures leave the page uncovered.
+An interrupted scan resumes gaps at its parked pin; a changed pin stops for investigation.
+
+## Commands
+
+These commands perform live RPC calls and write databases. A new database is initialised on
+startup; one that already holds data refuses to start while migrations are pending. Back up
+the file, then pass `--migrate` (runner, `discover`, `census`) to apply them.
+All commands avoid automatic `.env` loading.
+
+```sh
+bun --no-env-file src/main.ts ETH --once --max-requests=200 --max-seconds=120
+bun --no-env-file src/main.ts ETH --discovery-only --once --max-requests=120 --max-seconds=120
+bun --no-env-file src/main.ts ETH --binance-targets --max-requests=2000 --max-seconds=900
+bun --no-env-file src/tools/census.ts ETH v4 --max-requests=1800 --max-seconds=900
+bun --no-env-file src/tools/discover.ts ETH v3 uniswap --max-requests=5000 --max-seconds=3600
+bun --no-env-file src/tools/discover.ts ETH v2 uniswap --source=logs --max-requests=300 --max-seconds=600
+```
+
+`discover` catches up one deployment the runner reports as `waiting`. v3 has no subgraph, so it
+reads `PoolCreated` logs; a deployment that declares one needs `--source=logs` for a log catch-up.
+
+`--binance-targets` is for test runs. It adds every token Binance lists with a contract on this
+chain as a target (about 400 on ETH), so the runner tracks far more pairs than the manual list
+gives. It adds live calls outside the request budget: a GET of Binance's public coin list (about
+2 MB, no key), twice at start (before the first step, then the background timer's first tick) and
+then hourly. If that list cannot be read, the runner logs a warning and goes on with the tokens it
+has. Without the flag the source is not enabled, and rows it stored on an earlier run are ignored.
+
+The full mode tracks v2, v4 and v3 (D44). `--no-v4` and `--no-v3` leave a family out; a family the
+chain registers no deployment of is left out with one log line (`no v4 deployment is registered,
+not tracked`), so the same command runs on every chain.
+
+v4: one stream per PoolManager of the chain, stepped after v2 on the same head update. It holds every registry pool without a hooks contract whose both tokens are whitelisted,
+each with a tick band around its price. It saves checkpoints on v2's schedule, so a start restores
+the newest canonical one and replays the logs after it; with none, it reads a snapshot of those
+pools at head. After that it costs one more log read per block, plus a re-read of a pool whose
+price has left its band. The report lists its last step under `lastV4Steps` and its last saves
+under `finalV4Checkpoints`.
+
+v3: one stream for every v3 fork of the chain (D42), stepped after v4 on the same head update. It holds every registry pool of a registered factory whose both tokens are
+whitelisted and whose protocol's fee cannot move (Uniswap today), each with a tick band read from
+the pool contract itself. Its logs are one query by topic; a log of a pool it does not hold is
+dropped undecoded. Checkpoints follow v2's schedule; a gap longer than `stateGapThresholdBlocks` is
+read again as a snapshot. The report lists its last step under `lastV3Step` and its last save
+under `finalV3Checkpoint`. A v3 pool created but never initialized is held out and read again only
+when a checkpoint is due (D43).
+
+A live check on 2026-10-13 (`v4/__tests__/v4-conformance.live.test.ts`, the workflow in a test
+process, Binance's tokens as targets) tracked 11,439 pools: the snapshot took 441 requests and
+100 s, 73 blocks were followed, every pool then equalled StateView band tick by band tick, and 20
+swaps simulated over tracked bands equalled V4Quoter to the wei. On 2026-10-14
+(`runner/__tests__/runner-conformance.live.test.ts`) the runner with `--v4 --binance-targets`
+snapshotted 1,071 v2 pairs and 12,373 v4 pools (659 requests, 162 s); a restart restored both
+checkpoints and followed 87 blocks at 7.07 requests per block, after which every pair equalled
+`getReserves` and every pool equalled StateView. A v4 checkpoint of those pools is 2.8 MB. v3 was
+checked the same way on 2026-11-14 (`v3/__tests__/v3-conformance.live.test.ts`: 1,737 pools equal
+their contracts, walks equal QuoterV2) and with v2 and v4 in the runner on 2026-11-16. A soak of
+all three on the real database (2026-11-16, 1.5 h) ended with every checkpoint equal to the chain
+(`runner/__tests__/soak-conformance.live.test.ts`), after which they became the default.
+
+Contract reads at a block go through `providers/multicall.ts`: one `eth_call` per page, sized by
+the endpoint's measured `maxMulticallCalls` (256 when unmeasured). A refused request is the
+endpoint's failure and the page is read from another endpoint; only a call the contract itself
+fails is reported as a failed pool.
+
+Each runner cycle takes one head observation and hands it to discovery, when the head moved, and,
+unless `--discovery-only`, to the state workflows. Per new block that is about seven requests: two
+for the head (the block and its confirmation on a second endpoint), two for discovery (one
+`getLogs` for every deployment, one multicall of the v2 factory counts), and one log query per
+state family (v2 `Sync`, v4 PoolManager, v3 pools). More registered protocols add no discovery
+request. Re-reads of pools that left their band and retries add the rest: the 2026-11-16 soak
+measured 7.7 to 8.0 per block with all three families. Keeping the three state queries apart was
+chosen over one merged query (about 2 fewer per block): v4 keeps its address filter, so replaying
+a gap reads only the PoolManager's logs, not every v2 and v3 log on the chain. A cycle that finds no new block sends one. Endpoint stats in the report and
+the metrics line count requests per method. `census.ts` and `discover` have no head tracker and check
+pins over the network. The full mode applies its token lists before its
+first step and writes whitelist rows and v2 checkpoints to `data/<CHAIN>.db`; a clean stop (a
+signal, a budget or `--once`) saves one last checkpoint, so a restart replays from exactly there.
+Omit `--once` to repeat cycles until a signal or budget stops them. Reports are saved under
+`data/`. Exit codes: 0 completed, 1 invalid invocation/setup, 2 failed/incomplete/budget stop,
+130 SIGINT, 143 SIGTERM. A stuck stream raises an alert at the runner/tool boundary.
+A cycle that fails on its endpoints (rate limits, timeouts, lagging nodes) does not end the run:
+it is logged, counted in the report (`failedCycles`, `lastCycleError`) and tried again on the next
+cycle. What still ends the run is a budget or a signal, a stuck stream, and any error that is not
+about an endpoint, such as a reorg beyond discovery's horizon. A factory-count mismatch or a
+rejected creation log withholds only that deployment's discovery (D41).
+Head movement during head verification retries on the next poll without endpoint penalties.
+Reorgs beyond discovery's confirmation horizon stop the runner for coverage review.
+
+## Validation and scope
+
+```sh
+TRACKER_LIVE=0 bun --no-env-file test src/tracker src/sources src/tools/__tests__
+TRACKER_LIVE=1 bun --no-env-file test src/tracker/runner/__tests__/main.live.test.ts
+TRACKER_LIVE=1 bun --no-env-file test ./src/tracker/runner/__tests__/runner-conformance.live.test.ts
+TRACKER_LIVE=1 bun --no-env-file test src/tracker/census/__tests__/v4.live.test.ts
+```
+
+Live tests are gated, budgeted and use temporary storage. The runner live test requires the
+existing ETH registry as a read-only source for a disposable copy. JSON measurements
+are saved in `data/`. Simulated forks test rollback/reorg behavior; short live samples do not
+establish a reliable long-term reorg frequency.
+
+Phase 4 still needs the v2 pool-selection thresholds, K, reserve floor, re-evaluation interval
+and Binance endpoint. Phase 5 adds Redis publication/reconnect behavior.
+Phase 6 supplies the v4 snapshot/tick workflow and real gap policy. V3 work remains parked.

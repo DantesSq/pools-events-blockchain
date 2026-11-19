@@ -1,0 +1,134 @@
+import { describe, expect, it } from "bun:test";
+import { zeroAddress, type Address } from "viem";
+import { V2_PROTOCOLS } from "@/pools/v2/protocols/registry";
+import { resolveV3Venue } from "@/pools/v3/protocols/registry";
+import { DYNAMIC_FEE_FLAG } from "@/pools/v4/core/abi";
+import { BEFORE_SWAP_FLAG, BEFORE_SWAP_RETURNS_DELTA_FLAG } from "@/pools/v4/core/hooks";
+import { decodeCreationLog } from "../creation-logs";
+import type { CreationLog } from "../creation-logs/shared";
+import { discoveryDeployments } from "../targets";
+import { address, hash, initializeLog, pairLog, poolCreatedLog, recordedV4, v2, v3, v4 } from "./creation-fixtures";
+
+describe("creation decoder envelope", () => {
+  const invalid: [string, Partial<CreationLog>][] = [
+    ["wrong emitter", { address: address(123) }], ["wrong event", { topics: [hash("wrong event")] }],
+    ["removed", { removed: true }], ["pending", { blockNumber: null as never }],
+    ["missing block hash", { blockHash: null as never }], ["missing transaction", { transactionHash: null as never }],
+    ["predeployment", { blockNumber: v2.deployBlock - 1n }], ["negative log index", { logIndex: -1 }],
+    ["fractional transaction index", { transactionIndex: 0.5 }], ["unsafe index", { logIndex: Number.MAX_SAFE_INTEGER + 1 }],
+  ];
+  for (const [name, overrides] of invalid) it(`rejects ${name}`, () => {
+    expect(() => decodeCreationLog(v2, { ...pairLog(), ...overrides })).toThrow();
+  });
+});
+
+describe("v2 creation decoder", () => {
+  for (const deployment of discoveryDeployments("ETH").filter((d) => d.target.family === "v2")) {
+    it(`checks ${deployment.target.protocol} CREATE2 and retains the count`, () => {
+      const decoded = decodeCreationLog(deployment, pairLog({ deployment, pairCount: 17n }));
+      expect(decoded.pairCount).toBe(17n);
+      expect(decoded.record).toMatchObject({ ...deployment.target, source: "logs", createdBlock: deployment.deployBlock,
+        token0: address(1), token1: address(2), fee: null, hooks: null, hookClass: null });
+      expect(() => decodeCreationLog(deployment, pairLog({ deployment, pair: address(999) }))).toThrow("CREATE2");
+    });
+  }
+  for (const [name, options] of [
+    ["zero token", { token0: zeroAddress }], ["equal tokens", { token1: address(1) }],
+    ["unsorted tokens", { token0: address(3) }], ["zero count", { pairCount: 0n }],
+  ] as const) it(`rejects ${name}`, () => {
+    expect(() => decodeCreationLog(v2, pairLog(options))).toThrow("Invalid PairCreated");
+  });
+  it("refuses an unregistered factory", () => {
+    const unregistered = { ...v2, target: { ...v2.target, sourceAddress: address(999) } };
+    expect(() => decodeCreationLog(unregistered, { ...pairLog(), address: address(999) })).toThrow("registered UniV2 factory");
+  });
+  it("explicitly refuses Solidly without interpreting its event as UniV2", () => {
+    // Temporarily change the descriptor, then restore it; module mocks would leak into other suites.
+    const descriptor = Object.getOwnPropertyDescriptor(V2_PROTOCOLS.uniswap, "flavor")!;
+    try {
+      Object.defineProperty(V2_PROTOCOLS.uniswap, "flavor", { ...descriptor, value: "solidly" });
+      expect(() => decodeCreationLog(v2, pairLog())).toThrow("Solidly creation logs are not supported yet");
+    } finally {
+      Object.defineProperty(V2_PROTOCOLS.uniswap, "flavor", descriptor);
+    }
+  });
+});
+
+describe("v3 creation decoder", () => {
+  for (const [fee, tickSpacing] of [[100, 1], [500, 10], [3000, 60], [10000, 200]] as const) {
+    it(`decodes the ${fee} tier with spacing ${tickSpacing} and checks CREATE2`, () => {
+      const { protocol, deployment } = resolveV3Venue("uniswap", "ETH");
+      const poolId = protocol.poolAddress(deployment, address(1), address(2), fee).toLowerCase() as Address;
+      expect(decodeCreationLog(v3, poolCreatedLog({ fee, tickSpacing })).record).toEqual({ ...v3.target, poolId,
+        token0: address(1), token1: address(2), fee, tickSpacing, hooks: null, hookFlags: null, isDynamicFee: null,
+        hookClass: null, createdBlock: v3.deployBlock, source: "logs" });
+    });
+  }
+  it("derives the address of a real pool: USDC/WETH 0.05%", () => {
+    const usdc = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
+    const weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+    expect(decodeCreationLog(v3, poolCreatedLog({ token0: usdc, token1: weth, fee: 500, tickSpacing: 10 })).record.poolId)
+      .toBe("0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640");
+  });
+  it("rejects a pool address the factory would not derive", () => {
+    expect(() => decodeCreationLog(v3, poolCreatedLog({ pool: address(999) }))).toThrow("CREATE2");
+  });
+  it("rejects a tick spacing that is not the tier's", () => {
+    expect(() => decodeCreationLog(v3, poolCreatedLog({ fee: 500, tickSpacing: 60 }))).toThrow("tick spacing differs");
+  });
+  it("rejects a fee tier the factory does not enable", () => {
+    expect(() => decodeCreationLog(v3, poolCreatedLog({ fee: 2500, tickSpacing: 50, pool: address(999) }))).toThrow("no 2500 tier");
+  });
+  for (const [name, options] of [
+    ["zero token", { token0: zeroAddress, pool: address(999) }], ["equal tokens", { token1: address(1), pool: address(999) }],
+    ["unsorted tokens", { token0: address(2), token1: address(1), pool: address(999) }], ["zero pool", { pool: zeroAddress }],
+    ["zero tick spacing", { tickSpacing: 0 }],
+  ] as const) it(`rejects ${name}`, () => {
+    expect(() => decodeCreationLog(v3, poolCreatedLog(options))).toThrow("Invalid PoolCreated");
+  });
+  it("refuses a factory that is not registered", () => {
+    const unregistered = { ...v3, target: { ...v3.target, sourceAddress: address(999) } };
+    expect(() => decodeCreationLog(unregistered, { ...poolCreatedLog(), address: address(999) })).toThrow("registered v3 factory");
+  });
+  it("rejects truncated ABI data", () => {
+    expect(() => decodeCreationLog(v3, { ...poolCreatedLog(), data: "0x" })).toThrow();
+  });
+});
+
+describe("v4 creation decoder", () => {
+  for (const { kind, log } of recordedV4) it(`verifies the recorded ${kind} Initialize id`, () => {
+    const { record } = decodeCreationLog(v4, log);
+    expect(record.poolId).toBe(log.topics[1]!);
+    expect(record.createdBlock).toBe(log.blockNumber);
+    expect(record.source).toBe("logs");
+    if (kind === "native") expect(record.token0).toBe(zeroAddress);
+    if (kind === "dynamic") expect(record.isDynamicFee).toBe(true);
+  });
+  const original = initializeLog();
+  for (const [name, change] of [
+    ["currency0", { currency0: address(1) }], ["currency1", { currency1: address(3) }],
+    ["fee", { fee: 3000 }], ["tick spacing", { tickSpacing: 60 }], ["hooks", { hooks: address(0x1000) }],
+  ] as const) it(`rejects ${name} changed under the original id`, () => {
+    expect(() => decodeCreationLog(v4, initializeLog({ ...change, id: original.topics[1]! }))).toThrow("Derived PoolId");
+  });
+  it("rejects a tampered topics[1]", () => {
+    const topics: CreationLog["topics"] = [...original.topics]; topics[1] = hash("wrong id");
+    expect(() => decodeCreationLog(v4, { ...original, topics })).toThrow("Derived PoolId");
+  });
+  for (const options of [{ fee: DYNAMIC_FEE_FLAG + 1 }, { fee: 1_000_001 }, { tickSpacing: 0 },
+    { tickSpacing: -1 }, { currency0: address(2) }, { currency0: address(3) }]) {
+    it(`rejects invalid pool key ${JSON.stringify(options)}`, () => {
+      expect(() => decodeCreationLog(v4, initializeLog(options))).toThrow("Invalid Initialize");
+    });
+  }
+  for (const [flags, fee, expected] of [
+    [0, 500, 0], [0x1000, 500, 0], [BEFORE_SWAP_FLAG, 500, 1],
+    [BEFORE_SWAP_FLAG, DYNAMIC_FEE_FLAG, 2], [BEFORE_SWAP_FLAG | BEFORE_SWAP_RETURNS_DELTA_FLAG, DYNAMIC_FEE_FLAG, 3],
+  ] as const) it(`keeps raw hook flags ${flags} and applies class ${expected}`, () => {
+    expect(decodeCreationLog(v4, initializeLog({ hooks: address(flags), fee })).record)
+      .toMatchObject({ hookFlags: flags, isDynamicFee: fee === DYNAMIC_FEE_FLAG, hookClass: expected });
+  });
+  it("rejects truncated ABI data", () => {
+    expect(() => decodeCreationLog(v4, { ...original, data: "0x" })).toThrow();
+  });
+});

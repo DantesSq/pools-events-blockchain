@@ -1,0 +1,108 @@
+import type { Abi, AbiEvent, Address, Hex } from "viem";
+import type { NormalizedChain } from "@/types/chains";
+import type { V3Deployment, V3DeploymentSet } from "../core/types";
+
+export type EventLog = { data: Hex; topics: readonly Hex[] };
+
+/** Addresses lowercase; `poolKey` in the fork's `poolKeyKind` units. */
+export type V3PoolCreated = { token0: Address; token1: Address; pool: Address; poolKey: number; tickSpacing: number };
+
+/** The price, tick and in-range liquidity after the swap. No pool id: the pool is the log's emitter. */
+export type V3SwapEvent = { kind: "swap"; sqrtPriceX96: bigint; tick: number; liquidity: bigint };
+/** `Mint` adds its amount and `Burn` removes it; a `Burn` of 0 only settles fees. */
+export type V3LiquidityEvent = { kind: "liquidity"; tickLower: number; tickUpper: number; liquidityDelta: bigint };
+export type V3PoolEvent = V3SwapEvent | V3LiquidityEvent;
+
+/**
+ * A v3 fork: one of these plus a file per chain. Every field is something that differs between
+ * forks, and most get it wrong silently (a plausible address, zero logs, an off fee).
+ */
+export interface V3Protocol {
+  id: string;
+
+  /** What `getPool` takes: a fee (Uniswap, Pancake) or a tick spacing (Slipstream, whose fee moves). */
+  readonly poolKeyKind: "fee" | "tickSpacing";
+
+  /** Measured, never assumed: 2500 is a Pancake tier, and Uniswap returns spacing 0 for it. */
+  readonly poolKeys: readonly number[];
+
+  /** The identity when keyed by tick spacing. Checked against the factory by the conformance suite. */
+  tickSpacingFor(poolKey: number): number;
+
+  /** The fee is not the key: read `pool.fee()` (Slipstream pools with one spacing carry different fees). */
+  readonly feeIsDynamic: boolean;
+
+  /**
+   * Whether the fee can change between blocks. Not derived from `feeIsDynamic`: a fork could key by
+   * fee and still move it. "unclassified" is read as "mutable" and is refused for exact quotes.
+   */
+  readonly feeMutability: "immutable" | "mutable" | "unclassified";
+
+  /** The full `slot0`: the shared `V3_POOL_ABI` stops before `feeProtocol`, which then decodes as 0. */
+  readonly slot0Abi: Abi;
+
+  /** Slipstream's slot0 index 5 is `unlocked`, a bool that would decode as a 100% protocol fee. */
+  readonly protocolFeeInSlot0: boolean;
+
+  /**
+   * Per side, from the raw `slot0`. The encodings collide (Pancake: uint16 of 10,000; Uniswap: uint4
+   * denominators), and a missing field must throw, never return 0.
+   */
+  decodeProtocolFees(rawSlot0: readonly unknown[]): { token0: number; token1: number };
+
+  /** Pancake's `Swap` has two extra fields, so another topic0: Uniswap's signature finds no logs. */
+  readonly events: {poolCreated: AbiEvent, initialize: AbiEvent, swap: AbiEvent, mint: AbiEvent, burn: AbiEvent}
+
+  /** Slipstream's `PoolCreated` has no `fee` and keys by `tickSpacing`: each fork reads its own. */
+  decodePoolCreated(log: EventLog): V3PoolCreated;
+
+  /** `Swap`, `Mint` and `Burn` of one pool; Pancake's `Swap` carries two more fields under another topic0. */
+  decodePoolEvent(log: EventLog): V3PoolEvent;
+
+  /**
+   * "swap-router": deadline inside the 8-field struct, `multicall(bytes[])` (sushiswap, aerodrome).
+   * "swap-router-02": 7-field struct, deadline first in `multicall(uint256, bytes[])` (uniswap,
+   * pancakeswap). A wrong one reverts at broadcast.
+   */
+  readonly routerKind: "swap-router" | "swap-router-02";
+
+  /** CREATE2: the deployer (Pancake's PoolDeployer) and the init code (Slipstream's clones) vary. */
+  poolAddress(deployment: V3Deployment, tokenA: Address, tokenB: Address, poolKey: number): Address;
+
+  /** Write side only; read ABIs live in `core/abi.ts`. */
+  readonly abis: { npm: Abi; router: Abi; quoter: Abi };
+
+  /** A list per chain: Aerodrome runs three Slipstream factories on BASE. Resolve by factory (`v3VenueBySourceId`). */
+  readonly chains: Partial<Record<NormalizedChain, V3DeploymentSet>>;
+}
+
+export interface V3Venue {
+  protocol: V3Protocol;
+  deployment: V3Deployment;
+}
+
+/** Use this, not `protocol.poolKeys`: a deployment's own table replaces the protocol's. */
+export function venuePoolKeys(venue: V3Venue): readonly number[] {
+  const table = venue.deployment.poolKeyTable;
+  if (!table) return venue.protocol.poolKeys;
+  return Object.keys(table).map(Number);
+}
+
+/** The override replaces the protocol's table, never adds to it, so it can also remove a key. */
+export function venueTickSpacingFor(venue: V3Venue, poolKey: number): number {
+  const table = venue.deployment.poolKeyTable;
+  if (!table) return venue.protocol.tickSpacingFor(poolKey);
+  const spacing = table[poolKey];
+  if (spacing === undefined) {
+    throw new Error(
+      `${venue.protocol.id} deployment ${venue.deployment.factory} on ${venue.deployment.chain} ` +
+        `has no ${poolKey} pool key (enabled: ${Object.keys(table).join(", ")})`
+    );
+  }
+  return spacing;
+}
+
+/** Periphery structs name the key `fee` or `tickSpacing`, and viem matches tuple fields by name. */
+export function poolKeyArg(protocol: V3Protocol, poolKey: number): Record<string, number> {
+  return { [protocol.poolKeyKind]: poolKey };
+}

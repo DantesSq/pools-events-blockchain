@@ -1,0 +1,193 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { migrate } from "../../db/migrate";
+import { openTrackerDb } from "../../db/open";
+import { recordCoverage } from "../../db/repositories/coverage";
+import { v4 } from "../../discovery/__tests__/creation-fixtures";
+import { discoveryStreamId } from "../../discovery/run/streams";
+import { discoveryDeployments } from "../../discovery/targets";
+
+const directories: string[] = [];
+afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
+const script = resolve(import.meta.dir, "../../../main.ts");
+const preload = join(import.meta.dir, "rpc-fixture.ts");
+const defaults = ["ETH", "--discovery-only", "--once", "--max-requests=100", "--max-seconds=10"];
+/** the fixture's discovery pin */
+const pin = v4.deployBlock + 100n;
+
+/**
+ * A registry covered to one block before the pin for every registered deployment but v3, which
+ * stays uncovered and so `waiting`, as it is until its backfill.
+ */
+function seeded(): string {
+  const cwd = mkdtempSync(join(tmpdir(), "tracker-cli-"));
+  directories.push(cwd);
+  mkdirSync(join(cwd, "data"));
+  const db = openTrackerDb(join(cwd, "data/ETH.db"));
+  try {
+    migrate(db);
+    for (const { target, deployBlock } of discoveryDeployments("ETH")) {
+      if (target.family !== "v3") recordCoverage(db, discoveryStreamId(target), { from: deployBlock, to: pin - 1n });
+    }
+  } finally { db.close(); }
+  return cwd;
+}
+
+function emptyDirectory(): string {
+  const cwd = mkdtempSync(join(tmpdir(), "tracker-cli-"));
+  directories.push(cwd);
+  return cwd;
+}
+
+const statuses = (report: { lastCycle: { deployments: { family: string; protocol: string; status: string; inserted: number }[] } }) =>
+  Object.fromEntries(report.lastCycle.deployments.map(({ family, protocol, status, inserted }) => [`${family}:${protocol}`, [status, inserted]]));
+
+async function run(args = defaults, scenario = "success", directory?: string) {
+  const cwd = directory ?? seeded();
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, script, ...args], {
+    cwd, env: { ...process.env, TRACKER_LIVE: "0", RUNNER_TEST_SCENARIO: scenario }, stdout: "pipe", stderr: "pipe",
+  });
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
+  try {
+    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const files = existsSync(join(cwd, "data")) ? readdirSync(join(cwd, "data")).filter((name) => name.endsWith(".json")).sort() : [];
+    const report = files.length ? JSON.parse(readFileSync(join(cwd, "data", files.at(-1)!), "utf8")) : undefined;
+    return { cwd, code, stdout, stderr, report };
+  } finally { clearTimeout(timeout); }
+}
+describe("discovery-only runner", () => {
+  it("help has no side effects", async () => {
+    const t = await run(["--help"], "success", emptyDirectory());
+    expect(t.code).toBe(0); expect(t.stdout).toContain("--discovery-only");
+    expect(readdirSync(t.cwd)).toEqual([]);
+  });
+  it("discovers every registered deployment in one page and resumes without re-reading covered blocks", async () => {
+    const first = await run();
+    expect(first.stderr).toBe(""); expect(first.code).toBe(0);
+    expect(first.report).toMatchObject({ status: "completed", cycles: 1, lastCycle: { pages: 1 } });
+    expect(statuses(first.report)).toEqual({ "v2:uniswap": ["committed", 1], "v2:pancakeswap": ["committed", 0],
+      "v2:sushiswap": ["committed", 0], "v3:uniswap": ["waiting", 0], "v4:uniswap": ["committed", 1] });
+    expect(first.stdout).toContain("discovery 2 new; waiting v3:uniswap");
+    const second = await run(defaults, "success", first.cwd);
+    expect(second.code).toBe(0);
+    expect(second.report.lastCycle.pages).toBe(0);
+    expect(statuses(second.report)).toEqual({ "v2:uniswap": ["up-to-date", 0], "v2:pancakeswap": ["up-to-date", 0],
+      "v2:sushiswap": ["up-to-date", 0], "v3:uniswap": ["waiting", 0], "v4:uniswap": ["up-to-date", 0] });
+  });
+  it("withholds a factory whose count differs from the chain and keeps running", async () => {
+    const t = await run(defaults, "bad-count");
+    expect(t.code).toBe(0);
+    expect(statuses(t.report)).toMatchObject({ "v2:uniswap": ["incomplete", 0], "v4:uniswap": ["committed", 1] });
+    expect(t.stdout).toContain("incomplete v2:uniswap");
+    expect(t.stderr).toContain("withheld");
+  });
+  it("on an uncovered registry leaves old deployments to the discover tool and reads a recent one from its deploy block", async () => {
+    const t = await run(defaults, "success", emptyDirectory());
+    expect(t.code).toBe(0);
+    // the fixture's pin is 101 blocks after the PoolManager's deploy block: within the lag, so no backfill is needed
+    expect(statuses(t.report)).toEqual({ "v2:uniswap": ["waiting", 0], "v2:pancakeswap": ["waiting", 0],
+      "v2:sushiswap": ["waiting", 0], "v3:uniswap": ["waiting", 0], "v4:uniswap": ["committed", 1] });
+    expect(t.report.lastCycle.deployments.at(-1).range).toEqual({ from: v4.deployBlock.toString(), to: pin.toString() });
+  });
+  it("enforces request budgets", async () => {
+    const t = await run(defaults.map((value) => value === "--max-requests=100" ? "--max-requests=5" : value));
+    expect(t.code).toBe(2); expect(t.report).toMatchObject({ status: "stopped", sent: 5, stopReason: "request-budget" });
+  });
+  it("handles SIGTERM and saves its report", async () => {
+    const t = await run(defaults, "SIGTERM");
+    expect(t.code).toBe(143); expect(t.report).toMatchObject({ status: "stopped", stopReason: "SIGTERM" });
+  });
+  it("polls repeatedly until its time budget expires", async () => {
+    const t = await run(["ETH", "--discovery-only", "--max-requests=10000", "--max-seconds=1"]);
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "stopped", stopReason: "time-budget" });
+    expect(t.report.cycles).toBeGreaterThan(1);
+    expect(t.report.metrics.streams.find((stream: { streamId: string }) => stream.streamId === "head").polls).toBeGreaterThan(1);
+  });
+  it("tries again on the next cycle after one that failed on its endpoints", async () => {
+    const t = await run(defaults, "rate-limited-first-cycle");
+    expect(t.code).toBe(0);
+    expect(t.stderr).toContain("cycle failed, the next one tries again");
+    expect(t.report).toMatchObject({ status: "completed", failedCycles: 1 });
+    expect(statuses(t.report)).toMatchObject({ "v2:uniswap": ["committed", 1], "v4:uniswap": ["committed", 1] });
+    expect(t.report.lastCycleError).toContain("endpoint failed");
+    expect(t.report.failure).toBeUndefined();
+  });
+  it("alerts on a stuck stream", async () => {
+    const t = await run(defaults, "stuck-stream");
+    expect(t.code).toBe(2); expect(t.stderr).toContain("ALERT");
+    expect(t.report.failure.kind).toBe("stuck-stream");
+  });
+});
+
+// The fixture's only v2 pair holds tokens outside the manual list, so the stream tracks no pairs:
+// these cover the runner's wiring; the workflow's own behaviour is covered by v2/__tests__/workflow.test.ts.
+describe("full runner", () => {
+  const full = ["ETH", "--once", "--max-requests=200", "--max-seconds=10"];
+  const v2Only = [...full, "--no-v4", "--no-v3"];
+  it("snapshots the v2 stream at head on its first run and restores that checkpoint on the next", async () => {
+    const first = await run(v2Only);
+    expect(first.stderr).toBe(""); expect(first.code).toBe(0);
+    expect(first.report).toMatchObject({ status: "completed", discoveryOnly: false, cycles: 1,
+      lastStep: { kind: "snapshotted", reason: "start", pairs: { eligible: 0 } } });
+    expect(first.report.finalCheckpoint).toEqual(first.report.lastStep.checkpoint);
+    const second = await run(v2Only, "success", first.cwd);
+    expect(second.code).toBe(0);
+    expect(second.report).toMatchObject({ lastStep: { kind: "restored", reason: "start", cursor: first.report.lastStep.cursor } });
+  });
+  it("steps v2, v4 and v3 by default, each from a snapshot at the same head", async () => {
+    const t = await run(full);
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ status: "completed", v4: true, v3: true, lastStep: { kind: "snapshotted" },
+      lastV4Steps: [{ step: { kind: "snapshotted" } }], lastV3Step: { step: { kind: "snapshotted" } } });
+    expect(t.report.lastV4Steps[0].step.cursor).toEqual(t.report.lastStep.cursor);
+    expect(t.report.lastV3Step.step.cursor).toEqual(t.report.lastStep.cursor);
+    expect(t.stdout).not.toContain("not tracked");
+  });
+  it("leaves v4 out with --no-v4, and otherwise snapshots a stream for the chain's PoolManager", async () => {
+    const without = await run(v2Only);
+    expect(without.report.lastV4Steps).toEqual([]);
+    expect(without.stdout).not.toContain("v4 snapshotted");
+    const t = await run([...full, "--no-v3"]);
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    // the fixture's only v4 pool holds tokens outside the manual list, so the stream tracks none
+    expect(t.report).toMatchObject({ status: "completed", v4: true, lastStep: { kind: "snapshotted" },
+      lastV4Steps: [{ poolManager: "0x000000000004444c5dc75cb358380d2e3de08a90", pools: 0, step: { kind: "snapshotted", reason: "start", pools: { eligible: 0 } } }] });
+    expect(t.report.lastV4Steps[0].step.cursor).toEqual(t.report.lastStep.cursor);
+    expect(t.report.finalV4Checkpoints).toEqual([{ poolManager: "0x000000000004444c5dc75cb358380d2e3de08a90", cursor: t.report.lastV4Steps[0].step.checkpoint }]);
+    const second = await run([...full, "--no-v3"], "success", t.cwd);
+    expect(second.code).toBe(0);
+    expect(second.report.lastV4Steps[0].step).toMatchObject({ kind: "restored", reason: "start", cursor: t.report.lastV4Steps[0].step.cursor });
+  });
+  it("leaves v3 out with --no-v3, and otherwise snapshots the chain's v3 stream and restores it on the next run", async () => {
+    const without = await run(v2Only);
+    expect(without.report.lastV3Step).toBeUndefined();
+    expect(without.report.finalV3Checkpoint).toBeUndefined();
+    const t = await run([...full, "--no-v4"]);
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    // the fixture's registry holds no v3 pool, so the stream tracks none
+    expect(t.report).toMatchObject({ status: "completed", v3: true, lastStep: { kind: "snapshotted" },
+      lastV3Step: { pools: 0, step: { kind: "snapshotted", reason: "start", pools: { eligible: 0 } } } });
+    expect(t.report.lastV3Step.step.cursor).toEqual(t.report.lastStep.cursor);
+    expect(t.report.finalV3Checkpoint).toEqual(t.report.lastV3Step.step.checkpoint);
+    expect(t.stdout).toContain("v3 snapshotted");
+    // each family's step is timed in its own stream, and the cycle's sum against its slowest step in the runner's
+    const timings = (id: string) => t.report.metrics.streams.find((stream: { streamId: string }) => stream.streamId === id).timings;
+    expect(Object.keys(timings("state:v2"))).toEqual(["snapshotted"]);
+    expect(Object.keys(timings("state:v3"))).toEqual(["snapshotted"]);
+    expect(timings("runner")).toMatchObject({ "other:sequential": { count: 1 }, "other:slowest": { count: 1 } });
+    expect(timings("runner")["other:slowest"].maxMs).toBeLessThanOrEqual(timings("runner")["other:sequential"].maxMs);
+    const second = await run([...full, "--no-v4"], "success", t.cwd);
+    expect(second.code).toBe(0);
+    expect(second.report.lastV3Step.step).toMatchObject({ kind: "restored", reason: "start", cursor: t.report.lastV3Step.step.cursor });
+  });
+  it("saves a final checkpoint when a signal stops it", async () => {
+    const t = await run(["ETH", "--no-v4", "--no-v3", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle");
+    expect(t.code).toBe(143);
+    // the signal lands in the second cycle's head poll; with the head unchanged that cycle still steps, needing no request
+    expect(t.report).toMatchObject({ status: "stopped", stopReason: "SIGTERM", cycles: 2, lastStep: { kind: "polled", poll: { kind: "processed" } } });
+    expect(t.report.finalCheckpoint).toEqual(t.report.lastStep.poll.cursor);
+  });
+});

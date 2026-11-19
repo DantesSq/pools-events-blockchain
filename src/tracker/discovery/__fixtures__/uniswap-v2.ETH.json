@@ -1,0 +1,238 @@
+{
+  "recordedAt": "2026-09-19T22:59:03.909Z",
+  "chain": "ETH",
+  "family": "v2",
+  "protocol": "uniswap",
+  "schemaFlavour": "uniswap-v2",
+  "sourceAddress": "0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f",
+  "deployBlock": "10000835",
+  "head": "26014693",
+  "pin": {
+    "number": "26014661",
+    "hash": "0x39e5049796e69198825c804c3501c6956c4d73da4e6eace639c62d363cc42f32"
+  },
+  "pageSize": 5,
+  "exchanges": [
+    {
+      "query": "query Meta { _meta { block { number } hasIndexingErrors } }",
+      "data": {
+        "_meta": {
+          "block": {
+            "number": 26014693
+          },
+          "hasIndexingErrors": false
+        }
+      }
+    },
+    {
+      "query": "query Schema { __type(name: \"Pair\") { fields { name } } }",
+      "data": {
+        "__type": {
+          "fields": [
+            {
+              "name": "id"
+            },
+            {
+              "name": "token0"
+            },
+            {
+              "name": "token1"
+            },
+            {
+              "name": "reserve0"
+            },
+            {
+              "name": "reserve1"
+            },
+            {
+              "name": "totalSupply"
+            },
+            {
+              "name": "reserveETH"
+            },
+            {
+              "name": "reserveUSD"
+            },
+            {
+              "name": "trackedReserveETH"
+            },
+            {
+              "name": "token0Price"
+            },
+            {
+              "name": "token1Price"
+            },
+            {
+              "name": "volumeToken0"
+            },
+            {
+              "name": "volumeToken1"
+            },
+            {
+              "name": "volumeUSD"
+            },
+            {
+              "name": "untrackedVolumeUSD"
+            },
+            {
+              "name": "txCount"
+            },
+            {
+              "name": "createdAtTimestamp"
+            },
+            {
+              "name": "createdAtBlockNumber"
+            },
+            {
+              "name": "liquidityProviderCount"
+            },
+            {
+              "name": "pairHourData"
+            },
+            {
+              "name": "liquidityPositions"
+            },
+            {
+              "name": "liquidityPositionSnapshots"
+            },
+            {
+              "name": "mints"
+            },
+            {
+              "name": "burns"
+            },
+            {
+              "name": "swaps"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "query": "query Page($first: Int!, $after: ID!, $from: BigInt!, $block: Int!) {\n        rows: pairs(\n          first: $first, orderBy: id, orderDirection: asc,\n          where: { id_gt: $after, createdAtBlockNumber_gte: $from },\n          block: { number: $block }\n        ) { id token0 { id } token1 { id } createdAtBlockNumber }\n      }",
+      "variables": {
+        "first": 5,
+        "after": "",
+        "from": "10000835",
+        "block": 26014661
+      },
+      "data": {
+        "rows": [
+          {
+            "id": "0x00000000f70ee43829badad0e2e7fba8f88effe3",
+            "token0": {
+              "id": "0xac03c1efc03a62a4c86c544161e2103e9b90d6f9"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "21936193"
+          },
+          {
+            "id": "0x00001bea43608c5ee487f82b773af8bd7cb20a6f",
+            "token0": {
+              "id": "0x12898dabdbedd0fdc5c9ea4448d532ab55d92740"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "17589578"
+          },
+          {
+            "id": "0x00004ee988665cdda9a1080d5792cecd16dc1220",
+            "token0": {
+              "id": "0x4d44d6c288b7f32ff676a4b2dafd625992f8ffbd"
+            },
+            "token1": {
+              "id": "0xdac17f958d2ee523a2206206994597c13d831ec7"
+            },
+            "createdAtBlockNumber": "11666388"
+          },
+          {
+            "id": "0x00006571e1d56763aa3e32ea35ac5e7f401ab987",
+            "token0": {
+              "id": "0x3e5fba87dd21f6d3d32bdfd96674bcb323331110"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "24997638"
+          },
+          {
+            "id": "0x0000871c95bb027c90089f4926fd1ba82cdd9a8b",
+            "token0": {
+              "id": "0x5152e1cb69a2ffa3997e89cbb4aba76a01d82141"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "10986295"
+          }
+        ]
+      }
+    },
+    {
+      "query": "query Page($first: Int!, $after: ID!, $from: BigInt!, $block: Int!) {\n        rows: pairs(\n          first: $first, orderBy: id, orderDirection: asc,\n          where: { id_gt: $after, createdAtBlockNumber_gte: $from },\n          block: { number: $block }\n        ) { id token0 { id } token1 { id } createdAtBlockNumber }\n      }",
+      "variables": {
+        "first": 5,
+        "after": "0x0000871c95bb027c90089f4926fd1ba82cdd9a8b",
+        "from": "10000835",
+        "block": 26014661
+      },
+      "data": {
+        "rows": [
+          {
+            "id": "0x000089906c37426585e860d02c545ab1d184a6ba",
+            "token0": {
+              "id": "0x722383e1e8994cb8a55cbc1621dc068b62403b1e"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "19685531"
+          },
+          {
+            "id": "0x0000b693708a0967a3014365a51282c4d189cd24",
+            "token0": {
+              "id": "0xaf6086255e95bb1465f410a1561b3822f41cf83b"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "19914901"
+          },
+          {
+            "id": "0x0000d2edcd8ff1f32be133d4fca2acf41621abe4",
+            "token0": {
+              "id": "0x2b311a74478608027dee6f5e808936b1030e4d68"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "21869906"
+          },
+          {
+            "id": "0x0000ebcf046b9aa5d9d93266bc5ad287842dc5fb",
+            "token0": {
+              "id": "0xbc389d424799149f32c986b721d923e87a2cd113"
+            },
+            "token1": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "createdAtBlockNumber": "21609796"
+          },
+          {
+            "id": "0x00012efd960d3d874a7a1f1a14db7e9f3a168e98",
+            "token0": {
+              "id": "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
+            },
+            "token1": {
+              "id": "0xfa813eeb1e76ea83e44b4501d76d1c185715d69b"
+            },
+            "createdAtBlockNumber": "17568164"
+          }
+        ]
+      }
+    }
+  ]
+}

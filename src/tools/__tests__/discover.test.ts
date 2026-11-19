@@ -1,0 +1,215 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { migrate } from "@/tracker/db/migrate";
+import { openTrackerDb } from "@/tracker/db/open";
+import { recordCoverage } from "@/tracker/db/repositories/coverage";
+import { upsertPools } from "@/tracker/db/repositories/pools";
+import { address, initializeLog, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
+import { decodeCreationLog } from "@/tracker/discovery/creation-logs";
+import { discoveryStreamId } from "@/tracker/discovery/run";
+
+const root = resolve(import.meta.dir, "../../..");
+const script = join(root, "src/tools/discover.ts");
+const preload = join(root, "src/tools/__fixtures__/discovery-rpc.ts");
+const directories: string[] = [];
+const defaults = ["ETH", "v4", "uniswap", "--source=logs", "--rescan", "--max-requests=100", "--max-seconds=20"];
+const fakeKey = "offline-discovery-test-key";
+afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
+function directory() { const path = mkdtempSync(join(tmpdir(), "discovery-cli-")); directories.push(path); return path; }
+
+async function run(args = defaults, scenario = "success", cwd = directory()) {
+  const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, script, ...args], {
+    cwd, env: { ...process.env, TRACKER_LIVE: "0", GRAPH_API_KEY: fakeKey,
+      DISCOVERY_TEST_SCENARIO: scenario, DISCOVERY_TEST_FAMILY: args[1] ?? "v4" }, stdout: "pipe", stderr: "pipe",
+  });
+  const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
+  try {
+    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    const reports = existsSync(join(cwd, "data")) ? readdirSync(join(cwd, "data")).filter((name) => name.endsWith(".json")) : [];
+    const reportPath = reports.map((name) => join(cwd, "data", name)).sort().at(-1);
+    const report = reportPath ? JSON.parse(readFileSync(reportPath, "utf8")) : undefined;
+    const audit = existsSync(join(cwd, "request-audit.jsonl"))
+      ? readFileSync(join(cwd, "request-audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [];
+    expect(stdout + stderr + JSON.stringify(report)).not.toContain(fakeKey);
+    expect(stdout + stderr + JSON.stringify(report)).not.toContain("gateway.thegraph.com");
+    return { cwd, code, stdout, stderr, report, audit, reports };
+  } finally { clearTimeout(timeout); }
+}
+
+describe("discovery CLI arguments", () => {
+  it("prints help without requests or filesystem writes", async () => {
+    const t = await run(["--help"]);
+    expect(t.code).toBe(0); expect(t.stdout).toContain("--max-requests"); expect(readdirSync(t.cwd)).toEqual([]);
+  });
+  const invalid = [[], ["ETH", "v4", "uniswap"], ["ETH", "v5", "uniswap", ...defaults.slice(3)],
+    // no v3 subgraph is declared
+    ["ETH", "v3", "uniswap", "--source=subgraph", "--max-requests=100", "--max-seconds=20"],
+    [...defaults, "--max-requests=10"], [...defaults, "--source=subgraph"], [...defaults, "--rescan"],
+    [...defaults, "--unknown=1"], defaults.filter((flag) => !flag.startsWith("--max-seconds")),
+    ...["0", "-1", "1.5", "1e3", "9007199254740992"].map((n) => [...defaults.slice(0, -2), `--max-requests=${n}`, "--max-seconds=20"]),
+    [...defaults.slice(0, -2), "--max-requests=10", "--max-seconds=9007199254740991"],
+    ["UNKNOWN", ...defaults.slice(1)], ["ETH", "v4", "unknown", ...defaults.slice(3)],
+    defaults.map((flag) => flag === "--source=logs" ? "--source=subgraph" : flag),
+  ];
+  for (const args of invalid) it(`rejects ${JSON.stringify(args)} before side effects`, async () => {
+    const t = await run(args);
+    expect(t.code).toBe(1); expect(t.stderr.length).toBeGreaterThan(0); expect(readdirSync(t.cwd)).toEqual([]);
+  });
+});
+
+describe("discovery CLI log execution", () => {
+  it("reports completed coverage, counts and the real number of RPC attempts", async () => {
+    const t = await run();
+    expect(t.code).toBe(0); expect(t.stderr).toBe("");
+    expect(t.report).toMatchObject({ chain: "ETH", family: "v4", protocol: "uniswap", mode: "logs", rescan: true,
+      stage: "3d", status: "completed", parkedPin: null, registryCount: 2, flagged: 0,
+      result: { pages: 2, seen: 2, inserted: 2, rejected: 0, flagged: 0 },
+      logCoverage: [{ from: String(v4.deployBlock), to: String(v4.deployBlock + 9n) }] });
+    expect(t.report.coverage).toEqual(t.report.logCoverage);
+    expect(t.report.sent).toBe(t.audit.length); expect(t.report.rpcRequests).toBe(t.audit.length);
+    expect(t.report.subgraphRequests).toBe(0);
+    expect(t.audit.filter((entry) => entry.method === "eth_getLogs")).toHaveLength(2);
+    const second = await run(defaults, "success", t.cwd);
+    expect(second.report).toMatchObject({ status: "up-to-date", result: { pages: 0, inserted: 0 } });
+    expect(second.audit.slice(t.audit.length).some((entry) => entry.method === "eth_getLogs")).toBe(false);
+  });
+
+  it("stops at a batch-member budget and resumes the same pin from committed coverage", async () => {
+    const first = await run([...defaults.slice(0, -2), "--max-requests=7", "--max-seconds=20"]);
+    expect(first.code).toBe(2); expect(first.audit).toHaveLength(7);
+    expect(first.report).toMatchObject({ status: "stopped", stopReason: "request-budget", sent: 7,
+      progress: { pages: 1 }, registryCount: 1,
+      logCoverage: [{ from: String(v4.deployBlock), to: String(v4.deployBlock + 4n) }] });
+    expect(first.report.parkedPin).not.toBeNull();
+    const second = await run(defaults, "success", first.cwd);
+    expect(second.code).toBe(0);
+    expect(second.report).toMatchObject({ status: "completed", registryCount: 2, parkedPin: null,
+      result: { resumed: true, pages: 1, inserted: 1, from: String(v4.deployBlock + 5n), pin: first.report.parkedPin } });
+    expect(second.report.sent).toBe(second.audit.length - first.audit.length);
+  });
+
+  it("completes when the last necessary request exactly reaches the budget", async () => {
+    const t = await run([...defaults.slice(0, -2), "--max-requests=9", "--max-seconds=20"]);
+    expect(t.code).toBe(0); expect(t.audit).toHaveLength(9);
+    expect(t.report).toMatchObject({ status: "completed", sent: 9, parkedPin: null, registryCount: 2 });
+    expect(t.report.stopReason).toBeUndefined();
+  });
+
+  it("includes failed requests when the pool fails over", async () => {
+    const t = await run(defaults, "failover");
+    expect(t.code).toBe(0); expect(t.report.sent).toBe(t.audit.length);
+    expect(new Set(t.audit.filter((entry) => entry.method === "eth_getLogs").map((entry) => entry.endpoint)).size).toBe(2);
+  });
+  it("lets an in-flight request finish but stops the next send after the deadline", async () => {
+    const t = await run([...defaults.slice(0, -1), "--max-seconds=1"], "time-budget");
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "stopped", stopReason: "time-budget", logCoverage: [], registryCount: 0 });
+    expect(t.report.parkedPin).not.toBeNull(); expect(t.report.sent).toBe(t.audit.length);
+  });
+  for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    it(`saves progress on ${signal} and closes the database`, async () => {
+      const t = await run(defaults, signal);
+      expect(t.code).toBe(code);
+      expect(t.report).toMatchObject({ status: "stopped", stopReason: signal, progress: { pages: 1 }, registryCount: 1 });
+      expect(t.report.parkedPin).not.toBeNull(); expect(t.report.sent).toBe(t.audit.length);
+      const second = await run(defaults, "success", t.cwd); expect(second.code).toBe(0);
+    });
+  }
+  for (const [scenario, kind] of [["head-moved", "head-moved"], ["stuck-stream", "stuck-stream"]] as const) {
+    it(`reports ${scenario} without claiming coverage`, async () => {
+      const t = await run(defaults, scenario);
+      expect(t.code).toBe(2);
+      expect(t.report).toMatchObject({ status: "failed", failure: { kind }, logCoverage: [], registryCount: 0 });
+      expect(t.report.parkedPin).not.toBeNull();
+      if (kind === "stuck-stream") expect(t.stderr).toContain("ALERT");
+    });
+  }
+  it("keeps a rejected page uncovered and saves the rejection count", async () => {
+    const t = await run(defaults, "invalid-log");
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "incomplete", result: { rejected: 1 }, logCoverage: [], registryCount: 0 });
+    expect(t.report.parkedPin).not.toBeNull();
+  });
+  it("rescans subgraph coverage, retains and flags discrepancies, and inserts missing pools", async () => {
+    const cwd = directory(); const db = openTrackerDb(join(cwd, "data/ETH.db")); migrate(db);
+    const first = decodeCreationLog(v4, initializeLog()).record;
+    const extra = decodeCreationLog(v4, initializeLog({ currency1: address(99) })).record;
+    upsertPools(db, [{ ...first, createdBlock: first.createdBlock! + 1n, source: "subgraph" }, { ...extra, source: "subgraph" }]);
+    recordCoverage(db, discoveryStreamId(v4.target), { from: v4.deployBlock, to: v4.deployBlock + 9n }); db.close();
+    const t = await run(defaults, "success", cwd);
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "unverified", flagged: 2, registryCount: 3, result: { pages: 2, inserted: 1 } });
+    expect(t.report.parkedPin).not.toBeNull(); expect(t.report.logCoverage).toEqual(t.report.coverage);
+    const read = openTrackerDb(join(cwd, "data/ETH.db"), { readonly: true });
+    try {
+      expect(read.query("SELECT created_block, source, status FROM pools WHERE pool_id = ?").get(first.poolId))
+        .toEqual({ created_block: Number(v4.deployBlock + 1n), source: "subgraph", status: "discovery-mismatch" });
+    } finally { read.close(); }
+  });
+});
+
+describe("discovery CLI for v3", () => {
+  const v3Args = ["ETH", "v3", "uniswap", "--max-requests=100", "--max-seconds=20"];
+  it("scans PoolCreated logs by default, covers both streams and needs no contract reads", async () => {
+    const t = await run(v3Args);
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    const covered = [{ from: String(v3.deployBlock), to: String(v3.deployBlock + 9n) }];
+    expect(t.report).toMatchObject({ family: "v3", mode: "logs", status: "completed", registryCount: 2, flagged: 0,
+      coverage: covered, logCoverage: covered, parkedPin: null, result: { inserted: 2, rejected: 0 } });
+    expect(t.audit.some((entry: { method?: string }) => entry.method === "eth_call")).toBe(false);
+  });
+  it("keeps a rejected page uncovered", async () => {
+    const t = await run(v3Args, "invalid-log");
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "incomplete", result: { rejected: 1 }, logCoverage: [], registryCount: 0 });
+  });
+});
+
+describe("discovery CLI existing verification paths", () => {
+  const subgraphArgs = (family = "v4") => ["ETH", family, "uniswap", "--source=subgraph", "--max-requests=100", "--max-seconds=20"];
+  it("keeps v2 log count verification pinned", async () => {
+    const args = defaults.map((flag) => flag === "v4" ? "v2" : flag);
+    const t = await run(args);
+    expect(t.code).toBe(0);
+    expect(t.report.exactCount).toEqual({ blockNumber: String(v2.deployBlock + 9n), onChain: "2", inRegistry: 2 });
+    const second = await run(args, "success", t.cwd);
+    expect(second.code).toBe(0); expect(second.report.exactCount).toEqual(t.report.exactCount);
+  });
+  it("counts subgraph retries and retains the sampled checks", async () => {
+    const t = await run(subgraphArgs(), "subgraph-retry");
+    expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ status: "completed", mode: "subgraph", registryCount: 2, subgraphRequests: 4 });
+    expect(t.report.sampledWindows).toHaveLength(6);
+    expect(t.report.sampledWindows.every((window: any) => !window.missing.length && !window.extra.length)).toBe(true);
+    expect(t.report.sent).toBe(t.audit.length);
+    expect(t.report.rpcRequests + t.report.subgraphRequests).toBe(t.report.sent);
+  });
+  it("stops GraphQL pagination at the shared budget without retrying the stop", async () => {
+    const t = await run([...subgraphArgs().slice(0, -2), "--max-requests=4", "--max-seconds=20"]);
+    expect(t.code).toBe(2); expect(t.audit).toHaveLength(4);
+    expect(t.report).toMatchObject({ status: "stopped", stopReason: "request-budget", sent: 4, subgraphRequests: 2, coverage: [] });
+    expect(t.report.parkedPin).not.toBeNull();
+  });
+  it("redacts the subgraph credential and URL in terminal and saved errors", async () => {
+    const t = await run(subgraphArgs(), "subgraph-secret-error");
+    expect(t.code).toBe(2); expect(t.report.status).toBe("failed");
+    expect(t.report.subgraphRequests).toBe(6); expect(t.report.sent).toBe(6);
+    expect(t.report.failure.message).toContain("<url>");
+  });
+  it("checks v2 counts even on an already-covered subgraph run", async () => {
+    const first = await run(subgraphArgs("v2")); expect(first.code).toBe(0);
+    const second = await run(subgraphArgs("v2"), "count-mismatch", first.cwd);
+    expect(second.code).toBe(2);
+    expect(second.report).toMatchObject({ status: "unverified", result: { status: "up-to-date" },
+      exactCount: { onChain: "3", inRegistry: 2 }, sampledWindows: [] });
+  });
+  it("keeps a new subgraph import unverified and its pin parked when the v2 count fails", async () => {
+    const t = await run(subgraphArgs("v2"), "count-mismatch");
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "unverified", coverage: [], sampledWindows: [], registryCount: 2,
+      exactCount: { onChain: "3", inRegistry: 2 } });
+    expect(t.report.parkedPin).not.toBeNull();
+  });
+});

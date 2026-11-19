@@ -1,0 +1,13 @@
+{
+  "allow": [
+    { "address": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "role": "hub", "symbol": "WETH" },
+    { "address": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", "role": "hub", "symbol": "USDC", "stablecoin": true },
+    { "address": "0xdac17f958d2ee523a2206206994597c13d831ec7", "role": "hub", "symbol": "USDT", "stablecoin": true },
+    { "address": "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d", "role": "hub", "symbol": "USD1", "stablecoin": true },
+    { "address": "0x6B175474E89094C44Da98b954EedeAC495271d0F", "role": "hub", "symbol": "DAI", "stablecoin": true },
+    { "address": "0xe343167631d89B6Ffc58B88d6b7fB0228795491D", "role": "hub", "symbol": "USDG", "stablecoin": true },
+
+    { "address": "0x44108f0223A3C3028F5Fe7AEC7f9bb2E66beF82F", "role": "target", "symbol": "ACX" }
+  ],
+  "deny": []
+}

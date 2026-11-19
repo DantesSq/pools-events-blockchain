@@ -1,0 +1,208 @@
+import { writeFile } from "node:fs/promises";
+import { getChainConfig } from "@/chains";
+import { migrateWithConsent } from "@/tracker/db/migrate";
+import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
+import { DISCOVERY_BLOCKS_BY_HASH, HeadDiscovery, type HeadDiscoveryResult } from "@/tracker/discovery/head";
+import type { BlockRef } from "@/tracker/discovery/types";
+import { HeadTracker } from "@/tracker/logs/head-tracker";
+import { JournalLogSource } from "@/tracker/logs/journal-source";
+import { createTrackerMetrics, type StreamMetrics } from "@/tracker/metrics/collector";
+import { startMetricsReporter } from "@/tracker/metrics/report";
+import { RpcError } from "@/tracker/providers/errors";
+import { parseRunnerArgs, runnerUsage } from "@/tracker/runner/args";
+import { retriesNextCycle } from "@/tracker/runner/cycle-failure";
+import { discoveryReady } from "@/tracker/runner/discovery-ready";
+import { pollHead } from "@/tracker/runner/heads";
+import { createRunnerRuntime } from "@/tracker/runner/runtime";
+import { stateFamilies } from "@/tracker/runner/state-families";
+import { startWhitelist } from "@/tracker/runner/whitelist";
+import { V2Workflow, type V2StepResult } from "@/tracker/v2/workflow";
+import { V3Workflow, type V3StepResult } from "@/tracker/v3/workflow";
+import { V4Workflow, type V4StepResult } from "@/tracker/v4/workflow";
+import type { WhitelistManager } from "@/tracker/whitelist/manager";
+
+/**
+ * One head observation per cycle, handed to discovery and, unless `--discovery-only`, to the v2
+ * state workflow, to one v4 workflow per PoolManager of the chain unless `--no-v4`, and to the
+ * chain's one v3 workflow unless `--no-v3`. Redis publication joins in Phase 5.
+ */
+export async function main(args: string[]): Promise<number> {
+  if (args.length === 1 && args[0] === "--help") { console.log(runnerUsage); return 0; }
+  const options = parseRunnerArgs(args);
+  const config = getChainConfig(options.chain);
+  const runtime = createRunnerRuntime(config, options);
+  const metrics = createTrackerMetrics(config.chain);
+  const tracker = new HeadTracker({ pool: runtime.pool, config });
+  const headMetrics = metrics.stream("head");
+  const reporter = startMetricsReporter({ metrics, pool: runtime.pool });
+  const startedAt = new Date().toISOString();
+  const reportPath = `data/tracker.${config.chain}.${startedAt.replaceAll(":", "-")}.json`;
+  let db: TrackerDb | undefined;
+  let whitelist: WhitelistManager | undefined;
+  let v2: V2Workflow | undefined;
+  let v4: { poolManager: string; workflow: V4Workflow }[] = [];
+  let v3: V3Workflow | undefined;
+  let cycles = 0;
+  let failedCycles = 0;
+  let lastCycleError: string | undefined;
+  let discoveryOwed = false;
+  let lastCycle: HeadDiscoveryResult | undefined;
+  let lastStep: V2StepResult | undefined;
+  let lastV4Steps: { poolManager: string; step: V4StepResult; pools: number }[] = [];
+  let lastV3Step: { step: V3StepResult; pools: number } | undefined;
+  let finalCheckpoint: Readonly<BlockRef> | undefined;
+  const finalV4Checkpoints: { poolManager: string; cursor: Readonly<BlockRef> }[] = [];
+  let finalV3Checkpoint: Readonly<BlockRef> | undefined;
+  let failure: { message: string; kind?: string } | undefined;
+  try {
+    db = openTrackerDb(`data/${config.chain}.db`);
+    migrateWithConsent(db, { allowed: options.migrate });
+    const logs = new JournalLogSource({ pool: runtime.pool, config, tracker, maxBlocksByHash: DISCOVERY_BLOCKS_BY_HASH });
+    const discovery = new HeadDiscovery({ db, pool: runtime.pool, logs, config, tracker });
+    const discoveryMetrics = metrics.stream("discovery");
+    if (!options.discoveryOnly) {
+      whitelist = await startWhitelist(db, config, options);
+      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, metrics: metrics.stream("state:v2") });
+      const families = stateFamilies(config.chain, options);
+      if (families.missing.length > 0) console.log(`[tracker] ${config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
+      const { pool } = runtime;
+      const trackerDb = db;
+      v4 = families.v4.map((deployment) => {
+        const poolManager = deployment.poolManager.toLowerCase();
+        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
+      });
+      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, metrics: metrics.stream("state:v3") });
+    }
+    do {
+      runtime.check();
+      let completed = false;
+      try {
+        const update = await pollHead(tracker, headMetrics);
+        if (update) {
+          cycles++;
+          if (discoveryReady(update, config) || discoveryOwed) {
+            // owed until it completes: after a failed cycle it runs again even if the head has not moved since
+            discoveryOwed = true;
+            const began = performance.now();
+            lastCycle = await discovery.run();
+            discoveryMetrics.time("run", performance.now() - began);
+            discoveryOwed = false;
+            discoveryMetrics.page(lastCycle.deployments.reduce((sum, entry) => sum + entry.inserted + entry.rejected, 0));
+            console.log(`[tracker] ${config.chain} cycle ${cycles}: ${describeDiscovery(lastCycle)}`);
+          }
+          const stateSteps: TimedStep[] = [];
+          // after discovery, so pairs it found this cycle can join the stream in the same step
+          if (v2 && whitelist) {
+            const began = performance.now();
+            lastStep = await v2.step(update, whitelist.effective());
+            stateSteps.push(timeStep(metrics.stream("state:v2"), lastStep, began));
+            console.log(`[tracker] ${config.chain} cycle ${cycles}: v2 ${lastStep.kind}, cursor ${v2.stream?.cursor().number ?? "none"}`);
+          }
+          if (whitelist && v4.length > 0) {
+            const steps: typeof lastV4Steps = [];
+            for (const { poolManager, workflow } of v4) {
+              const began = performance.now();
+              const step = await workflow.step(update, whitelist.effective());
+              stateSteps.push(timeStep(metrics.stream(`state:v4:${poolManager}`), step, began));
+              const pools = workflow.stream?.statuses().size ?? 0;
+              steps.push({ poolManager, step, pools });
+              console.log(`[tracker] ${config.chain} cycle ${cycles}: v4 ${step.kind}, cursor ${workflow.stream?.cursor().number ?? "none"}, ${pools} pools`);
+            }
+            lastV4Steps = steps;
+          }
+          if (whitelist && v3) {
+            const began = performance.now();
+            const step = await v3.step(update, whitelist.effective());
+            stateSteps.push(timeStep(metrics.stream("state:v3"), step, began));
+            const pools = v3.stream?.statuses().size ?? 0;
+            lastV3Step = { step, pools };
+            console.log(`[tracker] ${config.chain} cycle ${cycles}: v3 ${step.kind}, cursor ${v3.stream?.cursor().number ?? "none"}, ${pools} pools`);
+          }
+          if (stateSteps.length > 1) timeCycle(metrics.stream("runner"), stateSteps);
+        }
+        completed = true;
+      } catch (error) {
+        // a budget or a signal surfaces as an error from whatever was running: that is the stop, not a failed cycle
+        if (runtime.snapshot().stopReason || !retriesNextCycle(error)) throw error;
+        failedCycles++;
+        lastCycleError = error instanceof Error ? error.message : String(error);
+        metrics.stream("runner").error(error);
+        console.error(`[tracker] ${config.chain} cycle failed, the next one tries again: ${lastCycleError}`);
+      }
+      if (options.once && completed && lastCycle) break;
+      await runtime.wait(config.pollIntervalMs);
+    } while (true);
+  } catch (error) {
+    metrics.stream("runner").error(error);
+    failure = { message: error instanceof Error ? error.message : String(error), kind: error instanceof RpcError ? error.kind : undefined };
+    console.error(`[tracker] ${failure.message}`);
+    if (failure.kind === "stuck-stream") console.error("[tracker] ALERT: one block exceeds the endpoint log limit; intervention required");
+  } finally {
+    // a signal, a budget or --once is a clean stop: a restart then replays from exactly here
+    if (v2 && (runtime.snapshot().stopReason || !failure)) {
+      try { finalCheckpoint = v2.checkpointNow(); }
+      catch (error) { console.error(`[tracker] final checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+    if (runtime.snapshot().stopReason || !failure) {
+      for (const { poolManager, workflow } of v4) {
+        try {
+          const cursor = workflow.checkpointNow();
+          if (cursor) finalV4Checkpoints.push({ poolManager, cursor });
+        } catch (error) { console.error(`[tracker] final v4 checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+      if (v3) {
+        try { finalV3Checkpoint = v3.checkpointNow(); }
+        catch (error) { console.error(`[tracker] final v3 checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
+      }
+    }
+    whitelist?.stop();
+    reporter.flush(); reporter.stop(); runtime.close();
+    db?.close();
+  }
+  const budget = runtime.snapshot();
+  await writeFile(reportPath, JSON.stringify({ stage: "4f", startedAt,
+    status: budget.stopReason ? "stopped" : failure ? "failed" : "completed", ...options, ...budget,
+    cycles, failedCycles, lastCycleError, lastCycle, lastStep, lastV4Steps, lastV3Step, finalCheckpoint, finalV4Checkpoints, finalV3Checkpoint, failure, metrics: metrics.snapshot(), endpoints: runtime.pool.stats(),
+  }, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
+  console.log(`[tracker] report: ${reportPath}`);
+  if (budget.stopReason === "SIGINT") return 130;
+  if (budget.stopReason === "SIGTERM") return 143;
+  return failure || budget.stopReason ? 2 : 0;
+}
+
+type TimedStep = { label: string; ms: number };
+
+/** A step that read new logs (`polled:processed`) is timed apart from a snapshot, a restore or a poll that found nothing new. */
+function timeStep(stream: StreamMetrics, step: { kind: string; poll?: { kind: string } }, began: number): TimedStep {
+  const label = step.poll ? `${step.kind}:${step.poll.kind}` : step.kind;
+  const ms = performance.now() - began;
+  stream.time(label, ms);
+  return { label, ms };
+}
+
+/**
+ * What stepping the families side by side would save: one after another a cycle's state steps take
+ * their sum, side by side about the slowest of them. `steady` cycles are those where every family
+ * read new logs; the rest hold a snapshot, a restore or an idle poll.
+ */
+function timeCycle(runner: StreamMetrics, steps: readonly TimedStep[]) {
+  const kind = steps.every(({ label }) => label === "polled:processed") ? "steady" : "other";
+  runner.time(`${kind}:sequential`, steps.reduce((sum, { ms }) => sum + ms, 0));
+  runner.time(`${kind}:slowest`, Math.max(...steps.map(({ ms }) => ms)));
+}
+
+/** `discovery 3 new; incomplete v2:uniswap; waiting v3:uniswap`; a withheld or waiting deployment does not stop the runner. */
+function describeDiscovery(result: HeadDiscoveryResult): string {
+  const inserted = result.deployments.reduce((sum, entry) => sum + entry.inserted, 0);
+  const parts = [`discovery ${inserted} new`];
+  for (const status of ["incomplete", "waiting"] as const) {
+    const names = result.deployments.filter((entry) => entry.status === status).map((entry) => `${entry.family}:${entry.protocol}`);
+    if (names.length > 0) parts.push(`${status} ${names.join(", ")}`);
+  }
+  return parts.join("; ");
+}
+
+if (import.meta.main) {
+  try { process.exitCode = await main(process.argv.slice(2)); }
+  catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; }
+}

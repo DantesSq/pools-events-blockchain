@@ -1,0 +1,213 @@
+import type { Address } from "viem";
+import type { NormalizedChain } from "@/types/chains";
+import type { TrackerDb } from "../open";
+import type { RegistryRecord } from "../../discovery/types";
+import type { BlockInterval } from "../../logs/intervals";
+
+/**
+ * THE REGISTRY: every pool ever created, static metadata only.
+ *
+ * Inserts are IDEMPOTENT and first-writer-wins (`ON CONFLICT DO NOTHING`). A pool's registry row
+ * keeps its original metadata and provenance across replays. A log scan flags discrepancies
+ * for review instead of silently overwriting an earlier source's row.
+ */
+
+export interface PoolScope {
+  chain: NormalizedChain;
+  family: RegistryRecord["family"];
+  /** factory or PoolManager, lowercase */
+  sourceAddress: Address;
+}
+
+const flag = (value: boolean | null) => (value === null ? null : value ? 1 : 0);
+
+/** Returns how many rows were actually NEW. */
+export function upsertPools(db: TrackerDb, records: readonly RegistryRecord[]): number {
+  if (records.length === 0) return 0;
+  const insert = db.query(
+    "INSERT INTO pools (chain, family, protocol, source_address, pool_id, token0, token1, fee, " +
+      "tick_spacing, hooks, hook_flags, is_dynamic_fee, hook_class, created_block, source) " +
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+      "ON CONFLICT (chain, family, source_address, pool_id) DO NOTHING"
+  );
+
+  return db.transaction(() => {
+    let inserted = 0;
+    for (const r of records) {
+      inserted += insert.run(
+        r.chain,
+        r.family,
+        r.protocol,
+        r.sourceAddress,
+        r.poolId,
+        r.token0,
+        r.token1,
+        r.fee,
+        r.tickSpacing,
+        r.hooks,
+        r.hookFlags,
+        flag(r.isDynamicFee),
+        r.hookClass,
+        r.createdBlock,
+        r.source
+      ).changes;
+    }
+    return inserted;
+  })();
+}
+
+/**
+ * Dates rows that were stored before their creation block was known. A stored date is never
+ * rewritten: a disagreement is returned for review, like any other discovery discrepancy.
+ */
+export function fillCreatedBlocks(
+  db: TrackerDb,
+  scope: PoolScope,
+  dated: Iterable<{ poolId: RegistryRecord["poolId"]; createdBlock: bigint }>
+): { filled: number; disagreeing: RegistryRecord["poolId"][] } {
+  const fill = db.query(
+    "UPDATE pools SET created_block = ? WHERE chain = ? AND family = ? AND source_address = ? AND pool_id = ? AND created_block IS NULL"
+  );
+  const stored = db.query<{ created_block: number | null }, [string, string, string, string]>(
+    "SELECT created_block FROM pools WHERE chain = ? AND family = ? AND source_address = ? AND pool_id = ?"
+  );
+  return db.transaction(() => {
+    let filled = 0;
+    const disagreeing: RegistryRecord["poolId"][] = [];
+    for (const { poolId, createdBlock } of dated) {
+      const changes = fill.run(createdBlock, scope.chain, scope.family, scope.sourceAddress, poolId).changes;
+      filled += changes;
+      if (changes > 0) continue;
+      const row = stored.get(scope.chain, scope.family, scope.sourceAddress, poolId);
+      if (row && row.created_block !== null && BigInt(row.created_block) !== createdBlock) disagreeing.push(poolId);
+    }
+    return { filled, disagreeing };
+  })();
+}
+
+/**
+ * Pools of one factory/manager, optionally only those created at or before `upToBlock` — the
+ * number `factory.allPairsLength()` AT THAT BLOCK must equal.
+ */
+export function countPools(db: TrackerDb, scope: PoolScope, upToBlock?: bigint): number {
+  const row =
+    upToBlock === undefined
+      ? db
+          .query<{ n: number }, [string, string, string]>(
+            "SELECT COUNT(*) AS n FROM pools WHERE chain = ? AND family = ? AND source_address = ?"
+          )
+          .get(scope.chain, scope.family, scope.sourceAddress)
+      : db
+          .query<{ n: number }, [string, string, string, bigint]>(
+            "SELECT COUNT(*) AS n FROM pools WHERE chain = ? AND family = ? AND source_address = ? " +
+              "AND created_block <= ?"
+          )
+          .get(scope.chain, scope.family, scope.sourceAddress, upToBlock);
+  return row?.n ?? 0;
+}
+
+/** Ids of the pools created in `[fromBlock, toBlock]`, inclusive — for comparing with the chain. */
+export function listPoolIds(db: TrackerDb, scope: PoolScope, fromBlock: bigint, toBlock: bigint): string[] {
+  return db
+    .query<{ pool_id: string }, [string, string, string, bigint, bigint]>(
+      "SELECT pool_id FROM pools WHERE chain = ? AND family = ? AND source_address = ? " +
+        "AND created_block >= ? AND created_block <= ? ORDER BY pool_id"
+    )
+    .all(scope.chain, scope.family, scope.sourceAddress, fromBlock, toBlock)
+    .map((row) => row.pool_id);
+}
+
+/**
+ * The largest pool id one source has stored for blocks `>= createdFrom` — the resume point of an
+ * id-ordered discovery run. Ids are lowercase hex, so TEXT order here is the same order the
+ * subgraph paginates in.
+ */
+export function maxPoolId(
+  db: TrackerDb,
+  scope: PoolScope,
+  source: RegistryRecord["source"],
+  createdFrom: bigint
+): string | null {
+  const row = db
+    .query<{ id: string | null }, [string, string, string, string, bigint]>(
+      "SELECT MAX(pool_id) AS id FROM pools WHERE chain = ? AND family = ? AND source_address = ? " +
+        "AND source = ? AND created_block >= ?"
+    )
+    .get(scope.chain, scope.family, scope.sourceAddress, source, createdFrom);
+  return row?.id ?? null;
+}
+
+export function flagDiscoveryDiscrepancies(
+  db: TrackerDb,
+  scope: PoolScope,
+  range: BlockInterval,
+  records: readonly RegistryRecord[]
+): string[] {
+  return db.transaction(() => {
+    const observed = new Map(records.map((record) => [record.poolId, record.createdBlock]));
+    const mismatches = new Set<string>();
+    const within = db.query<{ pool_id: `0x${string}`; created_block: number }, [string, string, string, bigint, bigint]>(
+      "SELECT pool_id, created_block FROM pools WHERE chain = ? AND family = ? AND source_address = ? " +
+      "AND created_block >= ? AND created_block <= ?"
+    ).all(scope.chain, scope.family, scope.sourceAddress, range.from, range.to);
+    for (const row of within) {
+      if (observed.get(row.pool_id) !== BigInt(row.created_block)) mismatches.add(row.pool_id);
+    }
+    // A misdated row may live outside this page; look up incoming IDs as well as stored dates.
+    const existing = db.query<{ created_block: number | null }, [string, string, string, string]>(
+      "SELECT created_block FROM pools WHERE chain = ? AND family = ? AND source_address = ? AND pool_id = ?"
+    );
+    for (const record of records) {
+      const row = existing.get(scope.chain, scope.family, scope.sourceAddress, record.poolId);
+      if (row && (row.created_block === null || BigInt(row.created_block) !== record.createdBlock)) mismatches.add(record.poolId);
+    }
+    const update = db.query(
+      "UPDATE pools SET status = 'discovery-mismatch' WHERE chain = ? AND family = ? AND source_address = ? AND pool_id = ?"
+    );
+    for (const id of mismatches) update.run(scope.chain, scope.family, scope.sourceAddress, id);
+    return [...mismatches];
+  })();
+}
+
+export function countDiscoveryDiscrepancies(db: TrackerDb, scope: PoolScope): number {
+  return db.query<{ n: number }, [string, string, string]>(
+    "SELECT COUNT(*) AS n FROM pools WHERE chain = ? AND family = ? AND source_address = ? AND status = 'discovery-mismatch'"
+  ).get(scope.chain, scope.family, scope.sourceAddress)?.n ?? 0;
+}
+
+export interface TokenPairPool {
+  poolId: RegistryRecord["poolId"];
+  sourceAddress: Address;
+  protocol: string;
+  token0: Address;
+  token1: Address;
+  /** null for v2 */
+  tickSpacing: number | null;
+  /** null for v2 */
+  hooks: Address | null;
+  /** v3: the pool's tier in hundredths of a bip; v4: the pool key's fee; null for v2 */
+  fee: number | null;
+}
+
+/**
+ * Pools of one family whose BOTH tokens are in `tokens` — the tracking rule's registry query.
+ * The set travels as one JSON array so its size never meets SQLite's bound-variable limit, and
+ * each side still hits its `(chain, tokenN)` index.
+ */
+export function listPoolsByTokens(
+  db: TrackerDb,
+  scope: Pick<PoolScope, "chain" | "family">,
+  tokens: Iterable<Address>
+): TokenPairPool[] {
+  const list = JSON.stringify([...new Set([...tokens].map((token) => token.toLowerCase()))]);
+  return db
+    .query<{ pool_id: RegistryRecord["poolId"]; source_address: Address; protocol: string; token0: Address; token1: Address; tick_spacing: number | null; hooks: Address | null; fee: number | null }, [string, string, string, string]>(
+      "SELECT pool_id, source_address, protocol, token0, token1, tick_spacing, hooks, fee FROM pools WHERE chain = ? AND family = ? " +
+        "AND token0 IN (SELECT value FROM json_each(?)) AND token1 IN (SELECT value FROM json_each(?)) ORDER BY pool_id"
+    )
+    .all(scope.chain, scope.family, list, list)
+    .map((row) => ({
+      poolId: row.pool_id, sourceAddress: row.source_address, protocol: row.protocol, token0: row.token0, token1: row.token1,
+      tickSpacing: row.tick_spacing, hooks: row.hooks, fee: row.fee,
+    }));
+}
