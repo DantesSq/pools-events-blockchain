@@ -1,6 +1,6 @@
 # DEX pool tracker — plan, status and decisions
 
-Last updated 2026-11-23. ETH first; other chains follow the same code with their own `src/chains/<chain>.ts`.
+Last updated 2026-11-30. ETH first; other chains follow the same code with their own `src/chains/<chain>.ts`.
 
 The tracker watches DEX pools on one chain, keeps their state block by block from logs, and will
 publish it to Redis for consumers on the same VPS. Order of work (D31): finish and launch v2, then
@@ -528,14 +528,14 @@ covered to block 26,101,086; census 544,219 pools; three v2 checkpoints, newest 
   --max-requests=5000 --max-seconds=5400` on the real `data/ETH.db`): stopped by its time budget
   after 237 cycles, 1 failed. `data/tracker.ETH.2026-11-16T20-09-00.777Z.json`.
   - The failed cycle is the Mac's idle sleep on battery (`pmset` log: 21:42 to about 22:08 local,
-    minutes 33 to 59 of the run): the cycle in progress timed out on every logs endpoint, and the
-    next one found a 117-block gap. v2 and v3 snapshotted again (any gap past
+    minutes 33 to 59 of the run): the cycle in progress failed on every logs endpoint (mevblocker
+    timed out, drpc and blastapi answered transient errors), and the next one found a 117-block gap. v2 and v3 snapshotted again (any gap past
     `stateGapThresholdBlocks`, 64), v4 replayed it (under `V4_REPLAY_LIMIT_BLOCKS`, 300); all three
     at the head in that cycle. So about 64 of the 90 minutes followed the head. A long soak runs
     under `caffeinate -i`.
   - Start: v2 restored its 2026-11-13 checkpoint and snapshotted on the gap; v4 (15,642 pools) and
     v3 (1,739) snapshotted. Snapshots: v2 1.6 s, v4 209 s, v3 40 to 54 s.
-  - Awake, every family's lag 0 (at most 2 blocks); no reorgs. 233 steady cycles: 1.48 s one
+  - Awake, every family's lag 0 (at most 2 blocks) against the head its cycle saw; no reorgs. 233 steady cycles: 1.48 s one
     after another, 0.92 s for the slowest family (side by side would save 37%, as measured before).
     The longest, about 22 s, are the cycles after waking.
   - 3,730 requests; about 8 per block at the head (7.96 before the sleep, 7.7 after). mevblocker
@@ -562,13 +562,12 @@ covered to block 26,101,086; census 544,219 pools; three v2 checkpoints, newest 
 - **v2, v4 and v3 by default** (2026-11-18, D44): `--v4` and `--v3` are gone; the full mode steps
   every family unless `--no-v4` or `--no-v3`, and leaves out one the chain registers no deployment
   of with one log line (`runner/state-families.ts`). The runner live check now runs without family
-  flags. Requests per block with all three, as measured in the soak: about 2 for the head, 2 for
-  discovery, 1 log query per family, the rest re-reads and retries. Merging the three state queries
-  into one (about 2 fewer per block) was not taken: v4 would lose its address filter, and replaying
-  a gap would read every v2 and v3 log on the chain.
+  flags. Merging the three state queries into one was not taken: v4 would lose its address filter,
+  and replaying a gap would read every v2 and v3 log on the chain. (The breakdown of requests first
+  written here as measured was an estimate; the 48-hour soak below has the measured one.)
 - **48-hour soak on the VPS** (2026-11-19 to 2026-11-21, checked 2026-11-23; Contabo, Germany: 6
-  vCPU Intel Broadwell at 2.0 GHz, 16 GB, already about 70% busy with other work, load 12.4 before
-  the soak). The repo by git; `data/ETH.db` from a laptop backup (`data/ETH.vps.2026-11-19T15-30-30Z.db`,
+  vCPU Intel Broadwell at 2.0 GHz, 16 GB, also running other work: load 12.4 and about 25 to 30% idle
+  before the soak). The repo by git; `data/ETH.db` from a laptop backup (`data/ETH.vps.2026-11-19T15-30-30Z.db`,
   sha256 checked on arrival). Since then the VPS database is the live one; the laptop's stays at
   26,430,334 and needs a `discover` catch-up before a local run. Reports copied back to `data/`:
   `tracker.ETH.2026-11-19T*.json`, `soak.log`, `soak-conformance.ETH.2026-11-23T13-36-51.293Z.json`,
@@ -582,18 +581,22 @@ covered to block 26,101,086; census 544,219 pools; three v2 checkpoints, newest 
     cycles, 2 failed, both the head's second-endpoint confirmation (drpc and publicnode behind the
     head, 1rpc 402 then 403), recovered on the next cycle. 5 reorgs of 1 block, handled by all three
     families, the first in a long run. Lag at most 4 blocks, above 2 for 5 of 2,872 minutes, 0 at
-    the end. 48 hourly Binance refreshes, none failed.
-  - Requests: 103,109; 7.18 per block (hours 3 to 47.8), no rate limit at all (the laptop's came
+    the end, against the head each cycle saw: cycles were 18.2 s apart (12 s of wait after the work,
+    about 1.5 blocks), so the state trails the chain by up to that. 48 hourly Binance refreshes, none
+    failed.
+  - Requests: 103,109; 7.18 per block (2.1 for the head, 4.3 `getLogs`, 0.8 `eth_call`), 10.9 per
+    cycle; no rate limit at all (the laptop's came
     during snapshots). mevblocker 93,563 (91%, 57 timeouts), drpc 9,537, publicnode 8, 1rpc 2,
     blastapi none. Its one `execution` error, like the start run's, is the budget stop itself
     (`Runner stopped:` is an execution-kind error, counted against the endpoint with a request in
     flight).
   - Steady cycle 3.87 s one family after another (laptop 1.48 s), 1.79 s for the slowest; discovery
     2.05 s per run (laptop 0.95 s). Flat over the 48 hours. CPU 13.1 h in 48 h, 27% of one core,
-    about 4.95 CPU-s per cycle: the step is CPU-bound on a slow, shared core. Measured offline on the
-    laptop (2026-11-19): each processed step re-selects its pools from the whole registry (v2 165 ms,
-    v4 145 ms, v3 80 ms of SQLite) and deep-copies its held state to check bands (v4 19 ms), about
-    390 ms per cycle, a quarter of the laptop's cycle; the rest of the VPS's CPU is not yet profiled.
+    about 4.95 CPU-s per cycle, discovery and other threads included. That points to CPU rather than
+    the network as the reason for the slower cycle, but neither was profiled. Measured offline on the
+    laptop (2026-11-30): each processed step re-selects its pools from the whole registry (v2 164 ms,
+    v4 147 ms, v3 80 ms), about 390 ms per cycle; v4 and v3 also deep-copy their held state to check
+    bands (19 and 6 ms). A longer token list barely changes it: 461 ms with 1,878 tokens.
   - Memory: resident 137 to 338 MB, 6-hour averages 195 to 228 MB; over hours 3 to 48 a fit gives
     +0.6 MB/h resident and +0.36 MB/h heap: no leak worth acting on. The unit's peak, 784 MiB,
     includes the page cache of `ETH.db`.
@@ -603,7 +606,28 @@ covered to block 26,101,086; census 544,219 pools; three v2 checkpoints, newest 
     contracts (370 changed), band tick by band tick; none unread. The 2 eligible v3 pools left out
     are the 2 with no price.
 
-Test state at this point (2026-11-18): full suite 1,234 pass, 0 fail, 50 live tests skipped
+- **CEX token source** (2026-11-30, D45): `src/sources/cex/` reads the CEX project's
+  `cex:v2:chain:{EX}_{BASE}` rows over Bun's own Redis client, a connection per read with a timeout;
+  `--cex-targets` adds them as targets. Offline tests run the real client against an in-process
+  server (`__fixtures__/fake-redis.ts`). The row shape was read off that project's source and its
+  recorded chain cache; `dex-cex-arb/src/cex-redis` was read as a check, not reused.
+  - `src/tools/cex-tokens-probe.ts` on the VPS (2026-11-30, read-only): 3,827 ETH tokens from 13
+    venues, 380 of today's 408 among them, 1,033 rows of closed venues left out, 6 bad addresses.
+    Kraken and Phemex publish no contracts, so they add none; Kraken's rows last changed 2026-08-20.
+    Pools selected from a registry that stops at 26,464,528, so the live counts are higher:
+
+    | whitelist | tokens | v2 | v3 | v4 |
+    |---|---|---|---|---|
+    | manual + Binance | 408 | 1,077 | 1,744 | 15,765 |
+    | manual + cex, 1+ venues | 3,828 | 4,506 | 5,979 | 47,641 |
+    | manual + cex, 2+ venues | 1,411 | 2,356 | 3,919 | 36,997 |
+    | manual + cex, 3+ venues | 863 | 1,561 | 2,945 | 31,310 |
+    | manual + cex, 4+ venues | 601 | 1,205 | 2,371 | 26,799 |
+  - Of the pools in the laptop's checkpoint at 26,430,334, 13,443 of 15,650 v4 and 1,146 of 1,739 v3
+    hold no liquidity anywhere in their band.
+  - Not run live yet with `--cex-targets`.
+
+Test state at this point (2026-11-30): full suite 1,260 pass, 0 fail, 50 live tests skipped
 (`bun --no-env-file test`); typecheck clean (`bunx tsc --noEmit -p .`).
 
 ---
@@ -615,8 +639,16 @@ Order (D31): Phase 4 remaining → Phase 6 (v4) together with v3, after a design
 
 ### Phase 4 — remaining
 v2 runs on the real databases (one bounded hour so far). What is left before it runs unattended:
-- **`--binance-targets` when the list cannot be read at start**: today it warns and goes on with the
-  manual list; the long live test guards against it with a pair-count check. Open.
+- **`--binance-targets` when the list cannot be read at start**: it warns and goes on with the manual
+  list; the long live test guards against it with a pair-count check. Left as it is for a test-only
+  flag; `--cex-targets` stops instead (D45).
+- **First start with `--cex-targets` on the VPS**: database backup, `discover` catch-up (off since
+  2026-11-21), then one bounded run to measure snapshots, requests, memory and checkpoints at about
+  three times the pools. By straight-line estimate the v4 snapshot takes 9 minutes and the whole
+  first cycle about 55 blocks, near the 64-block gap after which v2 and v3 snapshot again.
+- **`soak-conformance.live.test.ts` after a `--cex-targets` run**: it builds its whitelist with
+  Binance enabled, so it needs the run's source, and its 1,500-request budget covers about a third
+  of those pools.
 - **Re-probe the ETH endpoints**, from the VPS (a separate ask: its output replaces the measured
   values in `ethereum.ts`): blastapi, publicnode and 1rpc were unusable for the probe on 2026-09-30;
   in `log-discovery.live` on 2026-10-02 drpc failed all 9 log pages over old blocks (it served
@@ -647,8 +679,8 @@ through discovery and the registry.
   by the 4e tests.
 
 ### Later — external token sources
-A CEX token source over Redis (chains and tokens from the CEX project) and a bridges source. Both
-are `TokenSource`s; the interface takes them as it is.
+The CEX token source over Redis is done (D45, Part 1). A bridges source remains; the `TokenSource`
+interface takes it as it is.
 
 ### Phase 5 — Redis publish + replica client
 Unix socket, `noeviction`, state rebuildable. Keys `pool:{chain}:{id}` (reserves or sqrtP/tick/L, fee,
@@ -675,8 +707,8 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
 - **A longer soak**: done on the VPS (48 h, 2026-11-19 to 2026-11-21, Part 1); memory shows no leak
   worth acting on, and the checkpoints matched the chain.
 - **Steady step CPU**: about 4.95 CPU-s per cycle on the VPS. First a CPU profile of a few minutes
-  of steady state there; the known part is the per-step re-selection from the registry and the
-  copy of the held state (about 390 ms per cycle on the laptop). Selection depends only on the
+  of steady state there; the known part is the per-step re-selection from the registry (about 390 ms
+  per cycle on the laptop) and v4's and v3's copy of their held state (25 ms). Selection depends only on the
   whitelist (its change event) and on new registry pools (discovery's `inserted`), and a band can
   only drift for a pool with a log in the step, so a steady step can cost in proportion to its
   logs. A prerequisite for the faster chains, not for ETH.
@@ -753,6 +785,7 @@ publisher will need the same read.
 | D42 | v3 state: one stream per chain (`v3`), read by topic (`dense-topic`) across every registered v3 fork, not by an address list of tracked pools: 23.4 logs per block, 88% from registry pools (measured 2026-11-14), and a list would grow with every tracked pool. One `V3TrackedState` for every fork; each fork decodes its own logs (`decodePoolEvent`). A gap is read again as a snapshot. A log whose emitter is not tracked is dropped undecoded (`poolIdOf`, also for v2) | `src/tracker/v3/state/`, `src/tracker/state/stream/`, `src/pools/v3/protocols/` |
 | D43 | A v3 registry pool created but never initialized (`slot0` price 0) is `uninitialized`, not a failed read: it is held out of the stream and read again only on the steps that save a checkpoint (every `checkpointIntervalBlocks`), on a snapshot and after a restore. A pool initialized meanwhile joins up to one interval late; a failed read is still tried on the next update. Found in 7d: 2 such pools re-read every block, about 0.8 `eth_call` per block. Watching `Initialize` instead was not taken: `poolIdOf` drops an untracked pool's logs before decoding, so it would need its own path | `src/tracker/v3/snapshot.ts`, `src/tracker/v3/selection/update-tracked-pools.ts`, `src/tracker/v3/workflow/` |
 | D44 | After the soak (2026-11-16) and its live check (2026-11-18), the full mode steps v2, v4 and v3 by default; `--no-v4` and `--no-v3` leave one out, and `--v4` and `--v3` are refused. A family the chain registers no deployment of is left out with one log line, not an error, so one command fits every chain. Each family keeps its own state log query. Updates D38's "v4 runs only with `--v4`" | `src/tracker/runner/args.ts`, `src/tracker/runner/state-families.ts`, `src/main.ts` |
+| D45 | Production targets come from the CEX project's Redis (`--cex-targets`): every token any of its exchanges lists with a contract on the chain, with no minimum number of venues (a token on one exchange still matters for CEX-DEX use; 2+ venues would drop 63% of them), whatever its deposits' state. Polled every 10 minutes, read-only. A bad address is skipped, not fatal; closed venues are excluded by name because their keys never go; a stale row only means an extra token tracked. If the first read does not apply, stored CEX tokens are used, and with none stored the runner stops. Binance's list stays for local test runs, not together with it. Leaving out pools with no liquidity was not taken now: it needs a way to see liquidity arrive | `src/sources/cex/`, `src/tracker/runner/whitelist.ts`, `src/tracker/runner/args.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).

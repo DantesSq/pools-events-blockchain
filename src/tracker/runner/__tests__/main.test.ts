@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
+import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
 import { recordCoverage } from "../../db/repositories/coverage";
@@ -44,10 +46,13 @@ function emptyDirectory(): string {
 const statuses = (report: { lastCycle: { deployments: { family: string; protocol: string; status: string; inserted: number }[] } }) =>
   Object.fromEntries(report.lastCycle.deployments.map(({ family, protocol, status, inserted }) => [`${family}:${protocol}`, [status, inserted]]));
 
-async function run(args = defaults, scenario = "success", directory?: string) {
+/** port 1 refuses: no test may reach a real cex Redis */
+const NO_REDIS = "redis://127.0.0.1:1";
+
+async function run(args = defaults, scenario = "success", directory?: string, cexRedis = NO_REDIS) {
   const cwd = directory ?? seeded();
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, script, ...args], {
-    cwd, env: { ...process.env, TRACKER_LIVE: "0", RUNNER_TEST_SCENARIO: scenario }, stdout: "pipe", stderr: "pipe",
+    cwd, env: { ...process.env, TRACKER_LIVE: "0", RUNNER_TEST_SCENARIO: scenario, CEX_REDIS_URL: cexRedis }, stdout: "pipe", stderr: "pipe",
   });
   const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
   try {
@@ -182,6 +187,22 @@ describe("full runner", () => {
     const second = await run([...full, "--no-v4"], "success", t.cwd);
     expect(second.code).toBe(0);
     expect(second.report.lastV3Step.step).toMatchObject({ kind: "restored", reason: "start", cursor: t.report.lastV3Step.step.cursor });
+  });
+  it("with --cex-targets stops before its first cycle when there are no CEX tokens, and ends by itself once it has them", async () => {
+    const without = await run([...v2Only, "--cex-targets"]);
+    expect(without.code).toBe(2);
+    expect(without.report).toMatchObject({ status: "failed", cycles: 0, failure: { message: "No CEX tokens for ETH: the first read was failed and none are stored" } });
+    const redis = new FakeRedis(RECORDED_ROWS);
+    try {
+      const t = await run([...v2Only, "--cex-targets"], "success", undefined, redis.url);
+      expect(t.code).toBe(0);
+      expect(t.report).toMatchObject({ status: "completed", cexTargets: true, cycles: 1 });
+      expect(t.stdout).toContain("[whitelist] cex: +1 -0 ~0");
+      // the tokens it stored are enough for a start without cex
+      const again = await run([...v2Only, "--cex-targets"], "success", t.cwd);
+      expect(again.report).toMatchObject({ status: "completed" });
+      expect(again.stderr).toContain("starting with the 2 tokens stored before");
+    } finally { redis.stop(); }
   });
   it("saves a final checkpoint when a signal stops it", async () => {
     const t = await run(["ETH", "--no-v4", "--no-v3", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle");

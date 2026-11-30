@@ -2,7 +2,7 @@ import type { Address } from "viem";
 import { getChainConfig } from "@/chains";
 import type { ChainConfig } from "@/chains/types";
 import { cexTokenEntries, parseCexTokens, type CexTokens } from "@/sources/cex/parse";
-import { DEFAULT_CEX_REDIS_URL, readCexChainRows } from "@/sources/cex/read";
+import { cexRedisUrl, readCexChainRows } from "@/sources/cex/read";
 import { createManualSource, manualTokenFile } from "@/sources/manual";
 import { BINANCE_SOURCE_ID, CEX_SOURCE_ID, type TokenEntry } from "@/sources/types";
 import { migrate } from "@/tracker/db/migrate";
@@ -102,7 +102,7 @@ async function main(args: string[]): Promise<number> {
   const [chain, ...rest] = args;
   if (!chain || rest.length > 0) throw new Error(usage);
   const config = getChainConfig(chain);
-  const cex = parseCexTokens(await readCexChainRows(process.env.CEX_REDIS_URL ?? DEFAULT_CEX_REDIS_URL), config.chain);
+  const cex = parseCexTokens(await readCexChainRows(cexRedisUrl()), config.chain);
   const db = openTrackerDb(`data/${config.chain}.db`, { readonly: true });
   try {
     for (const line of await probe(db, config, cex)) console.log(line);

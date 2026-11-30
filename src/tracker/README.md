@@ -38,8 +38,8 @@ it must not supply logs or advance processing on its own.
   tool's alone, the runner does not use it.
 - `state/`: page validation, atomic state application, memory-only undo, freshness and checkpoints.
 - `whitelist/`: the effective token set, merged from the `TokenSource`s in `src/sources/`
-  (manual lists `src/sources/manual/tokens.<CHAIN>.json`; `binance/` for test runs only; exchange
-  and bridge lists later, over Redis) with roles and guards.
+  (manual lists `src/sources/manual/tokens.<CHAIN>.json`; `cex/`, the CEX project's exchanges over
+  Redis; `binance/` for test runs only; bridge lists later) with roles and guards.
 - `v2/`: the v2 family: `Sync` state, reserve snapshots, pair selection, and the workflow that runs
   them once per head update.
 - `v4/`: PoolManager state kept from `Swap`, `ModifyLiquidity` and `ProtocolFeeUpdated` logs, with
@@ -131,6 +131,8 @@ All commands avoid automatic `.env` loading.
 bun --no-env-file src/main.ts ETH --once --max-requests=200 --max-seconds=120
 bun --no-env-file src/main.ts ETH --discovery-only --once --max-requests=120 --max-seconds=120
 bun --no-env-file src/main.ts ETH --binance-targets --max-requests=2000 --max-seconds=900
+bun --no-env-file src/main.ts ETH --cex-targets --max-requests=6000 --max-seconds=3600
+bun --no-env-file src/tools/cex-tokens-probe.ts ETH
 bun --no-env-file src/tools/census.ts ETH v4 --max-requests=1800 --max-seconds=900
 bun --no-env-file src/tools/discover.ts ETH v3 uniswap --max-requests=5000 --max-seconds=3600
 bun --no-env-file src/tools/discover.ts ETH v2 uniswap --source=logs --max-requests=300 --max-seconds=600
@@ -139,7 +141,16 @@ bun --no-env-file src/tools/discover.ts ETH v2 uniswap --source=logs --max-reque
 `discover` catches up one deployment the runner reports as `waiting`. v3 has no subgraph, so it
 reads `PoolCreated` logs; a deployment that declares one needs `--source=logs` for a log catch-up.
 
-`--binance-targets` is for test runs. It adds every token Binance lists with a contract on this
+`--cex-targets` adds, as targets, every token an exchange of the CEX project lists with a contract
+on this chain, whatever its deposits' state (D45). They are read from that project's Redis on the
+same machine (`cex:v2:chain:*`, `CEX_REDIS_URL`, by default `redis://127.0.0.1:6379`), before the
+first step and then every 10 minutes, with `SCAN` and `MGET` only. A bad address is skipped, and the
+venues that project closed are left out by name, since their keys stay forever. When the first read
+fails or answers nothing, the runner starts with the tokens stored before, and with none stored it
+stops. It may not be combined with `--binance-targets`. `cex-tokens-probe.ts` prints what that Redis
+holds per venue and how many pools it would track; it writes nothing.
+
+`--binance-targets` is for test runs without that Redis. It adds every token Binance lists with a contract on this
 chain as a target (about 400 on ETH), so the runner tracks far more pairs than the manual list
 gives. It adds live calls outside the request budget: a GET of Binance's public coin list (about
 2 MB, no key), twice at start (before the first step, then the background timer's first tick) and
@@ -184,14 +195,17 @@ endpoint's failure and the page is read from another endpoint; only a call the c
 fails is reported as a failed pool.
 
 Each runner cycle takes one head observation and hands it to discovery, when the head moved, and,
-unless `--discovery-only`, to the state workflows. Per new block that is about seven requests: two
-for the head (the block and its confirmation on a second endpoint), two for discovery (one
-`getLogs` for every deployment, one multicall of the v2 factory counts), and one log query per
-state family (v2 `Sync`, v4 PoolManager, v3 pools). More registered protocols add no discovery
-request. Re-reads of pools that left their band and retries add the rest: the 2026-11-16 soak
-measured 7.7 to 8.0 per block with all three families. Keeping the three state queries apart was
-chosen over one merged query (about 2 fewer per block): v4 keeps its address filter, so replaying
-a gap reads only the PoolManager's logs, not every v2 and v3 log on the chain. A cycle that finds no new block sends one. Endpoint stats in the report and
+unless `--discovery-only`, to the state workflows. The cycle's reads are the head (the block and its
+confirmation on a second endpoint), discovery (one `getLogs` for every deployment, one multicall of
+the v2 factory counts) and one log query per state family (v2 `Sync`, v4 PoolManager, v3 pools), by
+hash or by range. More registered protocols add no discovery request. The 48-hour soak of all three
+families measured 7.18 requests per block: 2.1 for the head, 4.3 `getLogs`, 0.8 `eth_call`; per
+cycle 10.9, as a cycle covered about 1.5 blocks. Keeping the three state queries apart was chosen
+over one merged query: v4 keeps its address filter, so replaying a gap reads only the PoolManager's
+logs, not every v2 and v3 log on the chain. A cycle that finds no new block sends one.
+The runner waits `pollIntervalMs` after a cycle's work, so in that soak cycles were 18.2 s apart.
+The lag in the metrics is against the head the cycle saw: 0 means caught up with that head, not
+with the chain, which the state trails by up to one such cycle. Endpoint stats in the report and
 the metrics line count requests per method. `census.ts` and `discover` have no head tracker and check
 pins over the network. The full mode applies its token lists before its
 first step and writes whitelist rows and v2 checkpoints to `data/<CHAIN>.db`; a clean stop (a

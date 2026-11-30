@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type { Address } from "viem";
 import { ETHEREUM } from "@/chains/ethereum";
 import fixture from "@/sources/binance/__fixtures__/coin-list.json";
+import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
+import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
 import { listWhitelistRows } from "../../db/repositories/whitelist";
@@ -12,6 +14,9 @@ const WETH = ETHEREUM.wrappedNative.address.toLowerCase() as Address;
 // coins of the recorded Binance answer with a contract on ETH
 const BINANCE_ON_ETH: Address[] = ["0xfab99fcf605fd8f4593edb70a43ba56542777777", "0xce24439f2d9c6a2289f741120fe202248b666666",
   "0xb8c77482e45f1f44de1745f52c74426c631bdd52", "0x2b915b505c017abb1547aa5ab355fbe69865cc6d"];
+// the recorded cex rows' tokens on ETH; ACX is in the manual list too
+const ACX: Address = "0x44108f0223a3c3028f5fe7aec7f9bb2e66bef82f";
+const REKT: Address = "0x4f8b986ecffe7bed5dbeb2b49310fb00ca85a539";
 
 function database() {
   const db = openTrackerDb(":memory:");
@@ -19,41 +24,90 @@ function database() {
   return db;
 }
 
-function fromBinance(manager: WhitelistManager): Address[] {
-  return [...manager.effective().tokens.values()].filter((token) => token.sources.includes("binance")).map((token) => token.address);
+function listedBy(manager: WhitelistManager, source: string): Address[] {
+  return [...manager.effective().tokens.values()].filter((token) => token.sources.includes(source)).map((token) => token.address);
 }
 
 describe("runner whitelist", () => {
-  afterEach(() => { mock.restore(); });
+  const ambientUrl = process.env.CEX_REDIS_URL;
+  const servers: FakeRedis[] = [];
+  afterEach(() => {
+    mock.restore();
+    for (const server of servers.splice(0)) server.stop();
+    if (ambientUrl === undefined) delete process.env.CEX_REDIS_URL;
+    else process.env.CEX_REDIS_URL = ambientUrl;
+  });
 
   /** the real manual list of ETH, and Binance answered from the recorded fixture */
-  async function start(binanceTargets: boolean, db = database()) {
+  async function start(options: { cexTargets?: boolean; binanceTargets?: boolean } = {}, db = database()) {
     spyOn(console, "info").mockImplementation(() => {});
+    const warned = spyOn(console, "warn").mockImplementation(() => {});
     const fetched = spyOn(globalThis, "fetch").mockImplementation((async () => Response.json(fixture.response)) as unknown as typeof fetch);
-    const manager = await startWhitelist(db, ETHEREUM, { binanceTargets });
+    const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: false, ...options });
     manager.stop();
-    return { db, manager, fetched };
+    return { db, manager, fetched, warned };
   }
 
-  it("applies only the manual list by default and never asks Binance", async () => {
-    const t = await start(false);
+  function serveCex(...args: ConstructorParameters<typeof FakeRedis>) {
+    const server = new FakeRedis(...args);
+    servers.push(server);
+    process.env.CEX_REDIS_URL = server.url;
+    return server;
+  }
+
+  it("applies only the manual list by default and asks neither Binance nor cex", async () => {
+    const cex = serveCex(RECORDED_ROWS);
+    const t = await start();
     expect(t.manager.effective().tokens.get(WETH)).toMatchObject({ role: "hub", sources: ["manual"] });
-    expect(fromBinance(t.manager)).toEqual([]);
+    expect([...listedBy(t.manager, "binance"), ...listedBy(t.manager, "cex")]).toEqual([]);
     expect(t.fetched).not.toHaveBeenCalled();
+    expect(cex.commands).toEqual([]);
   });
 
   it("with Binance targets, applies that list too before the first step", async () => {
-    const t = await start(true);
+    const t = await start({ binanceTargets: true });
     expect(t.manager.effective().tokens.get(WETH)).toMatchObject({ role: "hub", sources: ["manual"] });
-    expect(fromBinance(t.manager).sort()).toEqual([...BINANCE_ON_ETH].sort());
+    expect(listedBy(t.manager, "binance").sort()).toEqual([...BINANCE_ON_ETH].sort());
   });
 
   it("ignores Binance rows of an earlier run when the flag is off", async () => {
-    const first = await start(true);
+    const first = await start({ binanceTargets: true });
     expect(listWhitelistRows(first.db, "ETH", "binance")).toHaveLength(BINANCE_ON_ETH.length);
     mock.restore();
-    const second = await start(false, first.db);
+    const second = await start({}, first.db);
     expect(listWhitelistRows(second.db, "ETH", "binance")).toHaveLength(BINANCE_ON_ETH.length);
-    expect(fromBinance(second.manager)).toEqual([]);
+    expect(listedBy(second.manager, "binance")).toEqual([]);
+  });
+
+  it("with CEX targets, applies cex's tokens before the first step, in place of Binance's of an earlier run", async () => {
+    const { db } = await start({ binanceTargets: true });
+    mock.restore();
+    serveCex(RECORDED_ROWS);
+    const t = await start({ cexTargets: true }, db);
+    expect(listedBy(t.manager, "cex")).toEqual([ACX, REKT]);
+    expect(listedBy(t.manager, "binance")).toEqual([]);
+    expect(t.manager.effective().tokens.get(ACX)).toMatchObject({ role: "target", sources: ["cex", "manual"] });
+    expect(t.fetched).not.toHaveBeenCalled();
+    expect(t.warned).not.toHaveBeenCalled();
+  });
+
+  it("starts with the stored CEX tokens when cex cannot be read or answers none, and says so", async () => {
+    serveCex(RECORDED_ROWS);
+    const { db } = await start({ cexTargets: true });
+    for (const [rows, mode, status] of [[RECORDED_ROWS, "refuseReads", "failed"], [[], "answers", "empty"]] as const) {
+      mock.restore();
+      serveCex(rows, mode);
+      const t = await start({ cexTargets: true }, db);
+      expect(listedBy(t.manager, "cex")).toEqual([ACX, REKT]);
+      expect(t.warned.mock.calls.map(([line]) => line)).toContain(`[whitelist] cex: the first read was ${status}, starting with the 2 tokens stored before`);
+    }
+  });
+
+  it("refuses to start when cex cannot be read or answers none and no CEX token is stored", async () => {
+    serveCex(RECORDED_ROWS, "refuseReads");
+    await expect(start({ cexTargets: true })).rejects.toThrow("No CEX tokens for ETH: the first read was failed and none are stored");
+    mock.restore();
+    serveCex([]);
+    await expect(start({ cexTargets: true })).rejects.toThrow("the first read was empty and none are stored");
   });
 });

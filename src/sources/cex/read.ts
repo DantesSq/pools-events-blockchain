@@ -8,7 +8,11 @@ export type CexRedis = {
 };
 
 /** cex's Redis listens on the VPS's loopback only, without a password. */
-export const DEFAULT_CEX_REDIS_URL = "redis://127.0.0.1:6379";
+const DEFAULT_CEX_REDIS_URL = "redis://127.0.0.1:6379";
+
+export function cexRedisUrl(): string {
+  return process.env.CEX_REDIS_URL || DEFAULT_CEX_REDIS_URL;
+}
 
 const CONNECT_TIMEOUT_MS = 5_000;
 const READ_TIMEOUT_MS = 30_000;
