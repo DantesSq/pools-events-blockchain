@@ -1,6 +1,6 @@
 # DEX pool tracker — plan, status and decisions
 
-Last updated 2026-11-18. ETH first; other chains follow the same code with their own `src/chains/<chain>.ts`.
+Last updated 2026-11-23. ETH first; other chains follow the same code with their own `src/chains/<chain>.ts`.
 
 The tracker watches DEX pools on one chain, keeps their state block by block from logs, and will
 publish it to Redis for consumers on the same VPS. Order of work (D31): finish and launch v2, then
@@ -566,6 +566,42 @@ covered to block 26,101,086; census 544,219 pools; three v2 checkpoints, newest 
   discovery, 1 log query per family, the rest re-reads and retries. Merging the three state queries
   into one (about 2 fewer per block) was not taken: v4 would lose its address filter, and replaying
   a gap would read every v2 and v3 log on the chain.
+- **48-hour soak on the VPS** (2026-11-19 to 2026-11-21, checked 2026-11-23; Contabo, Germany: 6
+  vCPU Intel Broadwell at 2.0 GHz, 16 GB, already about 70% busy with other work, load 12.4 before
+  the soak). The repo by git; `data/ETH.db` from a laptop backup (`data/ETH.vps.2026-11-19T15-30-30Z.db`,
+  sha256 checked on arrival). Since then the VPS database is the live one; the laptop's stays at
+  26,430,334 and needs a `discover` catch-up before a local run. Reports copied back to `data/`:
+  `tracker.ETH.2026-11-19T*.json`, `soak.log`, `soak-conformance.ETH.2026-11-23T13-36-51.293Z.json`,
+  `discovery.ETH.*.2026-11-19T15-4*.json`, `vps-baseline.{before,after}.txt`.
+  - Catch-up: `discover --source=logs` for the five deployments, 57 requests (v2 +208, v3 +28, v4
+    +3,426). Then a start run: `--once` only restored the old checkpoints (one cycle, then it
+    stops); a second run without it snapshotted at 26,450,109 (v4 179 s, v3 30 s, v2 2.6 s, faster
+    than the laptop) and stopped on its 1,500 requests.
+  - Soak: `main.ts ETH --binance-targets --max-requests=150000 --max-seconds=172800` as a transient
+    systemd unit (root, 4 GB memory cap, no restart). Stopped by its time budget after 48.0 h; 9,502
+    cycles, 2 failed, both the head's second-endpoint confirmation (drpc and publicnode behind the
+    head, 1rpc 402 then 403), recovered on the next cycle. 5 reorgs of 1 block, handled by all three
+    families, the first in a long run. Lag at most 4 blocks, above 2 for 5 of 2,872 minutes, 0 at
+    the end. 48 hourly Binance refreshes, none failed.
+  - Requests: 103,109; 7.18 per block (hours 3 to 47.8), no rate limit at all (the laptop's came
+    during snapshots). mevblocker 93,563 (91%, 57 timeouts), drpc 9,537, publicnode 8, 1rpc 2,
+    blastapi none. Its one `execution` error, like the start run's, is the budget stop itself
+    (`Runner stopped:` is an execution-kind error, counted against the endpoint with a request in
+    flight).
+  - Steady cycle 3.87 s one family after another (laptop 1.48 s), 1.79 s for the slowest; discovery
+    2.05 s per run (laptop 0.95 s). Flat over the 48 hours. CPU 13.1 h in 48 h, 27% of one core,
+    about 4.95 CPU-s per cycle: the step is CPU-bound on a slow, shared core. Measured offline on the
+    laptop (2026-11-19): each processed step re-selects its pools from the whole registry (v2 165 ms,
+    v4 145 ms, v3 80 ms of SQLite) and deep-copies its held state to check bands (v4 19 ms), about
+    390 ms per cycle, a quarter of the laptop's cycle; the rest of the VPS's CPU is not yet profiled.
+  - Memory: resident 137 to 338 MB, 6-hour averages 195 to 228 MB; over hours 3 to 48 a fit gives
+    +0.6 MB/h resident and +0.36 MB/h heap: no leak worth acting on. The unit's peak, 784 MiB,
+    includes the page cache of `ETH.db`.
+  - Live check after it (`soak-conformance.live.test.ts` on the VPS, 1,004 requests): at 26,464,528,
+    canonical before and after, all 1,077 pairs equal `getReserves` (420 changed since the 26,450,109
+    snapshot), all 15,765 v4 pools equal StateView (664 changed) and all 1,742 v3 pools equal their
+    contracts (370 changed), band tick by band tick; none unread. The 2 eligible v3 pools left out
+    are the 2 with no price.
 
 Test state at this point (2026-11-18): full suite 1,234 pass, 0 fail, 50 live tests skipped
 (`bun --no-env-file test`); typecheck clean (`bunx tsc --noEmit -p .`).
@@ -581,10 +617,11 @@ Order (D31): Phase 4 remaining → Phase 6 (v4) together with v3, after a design
 v2 runs on the real databases (one bounded hour so far). What is left before it runs unattended:
 - **`--binance-targets` when the list cannot be read at start**: today it warns and goes on with the
   manual list; the long live test guards against it with a pair-count check. Open.
-- **Re-probe the ETH endpoints** (optional, a separate ask: its output replaces the measured values
-  in `ethereum.ts`): blastapi, publicnode and 1rpc were unusable for the probe on 2026-09-30; in
-  `log-discovery.live` on 2026-10-02 drpc failed all 9 log pages over old blocks (it served recent
-  ones in the long run); and two endpoints, mevblocker and drpc, carry all the runner's traffic.
+- **Re-probe the ETH endpoints**, from the VPS (a separate ask: its output replaces the measured
+  values in `ethereum.ts`): blastapi, publicnode and 1rpc were unusable for the probe on 2026-09-30;
+  in `log-discovery.live` on 2026-10-02 drpc failed all 9 log pages over old blocks (it served
+  recent ones in the long run). The 48-hour VPS soak sent 91% to mevblocker; 1rpc answered 402 and
+  403; both failed cycles were the head's confirmation finding no second endpoint at the head.
 - **Small, optional**: the Binance list is fetched twice at start (`WhitelistManager.start()` ticks
   at once after the awaited refresh).
 
@@ -635,7 +672,16 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
   first), and its checkpoints matched the chain (2026-11-18, Part 1). Head discovery stays current
   while the runner runs at least once every 10,000 blocks (about 33 hours).
 - **v4 and v3 by default**: done (D44, 2026-11-18, Part 1).
-- **A longer soak** (several hours, under `caffeinate -i`), to see whether resident memory levels off.
+- **A longer soak**: done on the VPS (48 h, 2026-11-19 to 2026-11-21, Part 1); memory shows no leak
+  worth acting on, and the checkpoints matched the chain.
+- **Steady step CPU**: about 4.95 CPU-s per cycle on the VPS. First a CPU profile of a few minutes
+  of steady state there; the known part is the per-step re-selection from the registry and the
+  copy of the held state (about 390 ms per cycle on the laptop). Selection depends only on the
+  whitelist (its change event) and on new registry pools (discovery's `inserted`), and a band can
+  only drift for a pool with a log in the step, so a steady step can cost in proportion to its
+  logs. A prerequisite for the faster chains, not for ETH.
+- **Running it for good on the VPS**: a unit that runs as `admin`, not root, and a rule for the
+  budget stop (exit 2) of a service meant to run without end: a restart policy, or no budget.
 - **State steps side by side**: the runner steps v2, v4 and v3 one after another on each head
   update; they share no stream, so they could step together. Measured (Part 1, step timings): 0.66 s
   less per steady cycle (1.86 s to 1.20 s) and about 50 s less at startup. Deferred to Phase 5, where

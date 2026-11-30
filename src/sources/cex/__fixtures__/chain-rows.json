@@ -1,0 +1,24 @@
+{
+  "recorded": "cex/data/chain-cache, 2026-08-11: assets as the venues listed them, networks trimmed to the fields read; receivedAt is that file's savedAt",
+  "receivedAt": 1786463077300,
+  "assets": [
+    { "assetId": "Gate:ACX", "networks": [{ "chain": "ETH", "rawChain": "ETH", "contractAddress": "0x44108f0223A3C3028F5Fe7AEC7f9bb2E66beF82F", "deposit": "enabled", "withdraw": "enabled" }] },
+    { "assetId": "Bitget:ACX", "networks": [{ "chain": "ETH", "rawChain": "ERC20", "contractAddress": "0x44108f0223a3c3028f5fe7aec7f9bb2e66bef82f", "deposit": "disabled", "withdraw": "enabled" }] },
+    { "assetId": "HTX:ACX", "networks": [{ "chain": null, "rawChain": "acx", "contractAddress": "0x44108f0223A3C3028F5Fe7AEC7f9bb2E66beF82F", "deposit": "enabled", "withdraw": "enabled" }] },
+    { "assetId": "CoinEx:ACX", "networks": [{ "chain": "ETH", "rawChain": "ERC20", "contractAddress": "0x44108f0223a3c3028f5fe7aec7f9bb2e66bef82f", "deposit": "disabled", "withdraw": "enabled" }] },
+    { "assetId": "Bitget:$REKT", "networks": [
+      { "chain": "BSC", "rawChain": "BEP20", "contractAddress": "0x4f8b986ecffe7bed5dbeb2b49310fb00ca85a539", "deposit": "disabled", "withdraw": "disabled" },
+      { "chain": "ETH", "rawChain": "ERC20", "contractAddress": "0x4f8b986ecffe7bed5dbeb2b49310fb00ca85a539", "deposit": "disabled", "withdraw": "disabled" },
+      { "chain": "BASE", "rawChain": "BASE", "contractAddress": "0x8972ab69d499b5537a31576725f0af8f67203d38", "deposit": "disabled", "withdraw": "disabled" }
+    ] },
+    { "assetId": "Bitget:MKR", "networks": [{ "chain": "ETH", "rawChain": "ERC20", "contractAddress": "0x9f8f72aa9304c8b593d555f12ef6589cc3a579a2_bak", "deposit": "disabled", "withdraw": "disabled" }] },
+    { "assetId": "Bitget:TOKEN", "networks": [{ "chain": "ETH", "rawChain": "ERC20", "contractAddress": "0", "deposit": "disabled", "withdraw": "disabled" }] },
+    { "assetId": "Gate:ARM", "networks": [{ "chain": "ETH", "rawChain": "ETH", "contractAddress": "invalid-ARM-8700267-380", "deposit": "disabled", "withdraw": "disabled" }] },
+    { "assetId": "Gate:K_OLD", "networks": [{ "chain": "ARBITRUM", "rawChain": "ARBEVM", "contractAddress": "0x010700ab046dd8e92b0e3587842080df36364ed3", "deposit": "disabled", "withdraw": "enabled" }] },
+    { "assetId": "KuCoin:ETH", "networks": [
+      { "chain": "BSC", "rawChain": "BEP20", "contractAddress": "0x2170ed0880ac9a755fd29b2688956bd959f933f8", "deposit": "enabled", "withdraw": "enabled" },
+      { "chain": "ETH", "rawChain": "ERC20", "contractAddress": null, "deposit": "enabled", "withdraw": "enabled" },
+      { "chain": null, "rawChain": "KCC", "contractAddress": "0xf55af137a98607f7ed2efefa4cd2dfe70e4253b1", "deposit": "enabled", "withdraw": "enabled" }
+    ] }
+  ]
+}
