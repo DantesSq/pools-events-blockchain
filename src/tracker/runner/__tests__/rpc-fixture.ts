@@ -1,6 +1,6 @@
 import { mock } from "bun:test";
 import { appendFileSync } from "node:fs";
-import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, multicall3Abi, toHex, type Address } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, erc20Abi, multicall3Abi, toHex, type Address, type Hex } from "viem";
 import { getChainConfig } from "@/chains";
 import { hash, initializeLog, pairLog, v2, v4 } from "../../discovery/__tests__/creation-fixtures";
 
@@ -16,6 +16,15 @@ const scenario = process.env.RUNNER_TEST_SCENARIO;
 
 function pairCount(factory: Address) {
   return encodeAbiParameters([{ type: "uint256" }], [scenario === "bad-count" ? 2n : factory.toLowerCase() === v2.target.sourceAddress ? 1n : 0n]);
+}
+const DECIMALS_CALL = encodeFunctionData({ abi: erc20Abi, functionName: "decimals" });
+const SYMBOL_CALL = encodeFunctionData({ abi: erc20Abi, functionName: "symbol" });
+
+/** the runner's multicalls: every factory's allPairsLength, and the whitelisted tokens' decimals and symbols */
+function answer(call: { target: Address; callData: Hex }): Hex {
+  if (call.callData === DECIMALS_CALL) return encodeFunctionResult({ abi: erc20Abi, functionName: "decimals", result: 18 });
+  if (call.callData === SYMBOL_CALL) return encodeFunctionResult({ abi: erc20Abi, functionName: "symbol", result: "TOKEN" });
+  return pairCount(call.target);
 }
 let logReads = 0;
 let headPolls = 0;
@@ -42,11 +51,10 @@ globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
         return reply({ number: toHex(number), hash: hash(`block:${number}`), parentHash: hash(`block:${number - 1n}`), transactions: [] });
       }
       case "eth_call": {
-        // the runner reads every factory's allPairsLength in one aggregate3 multicall
         const { args } = decodeFunctionData({ abi: multicall3Abi, data: request.params[0].data });
-        const calls = args[0] as readonly { target: Address }[];
+        const calls = args[0] as readonly { target: Address; callData: Hex }[];
         return reply(encodeFunctionResult({ abi: multicall3Abi, functionName: "aggregate3",
-          result: calls.map((call) => ({ success: true, returnData: pairCount(call.target) })) }));
+          result: calls.map((call) => ({ success: true, returnData: answer(call) })) }));
       }
       case "eth_getLogs": {
         logReads++;

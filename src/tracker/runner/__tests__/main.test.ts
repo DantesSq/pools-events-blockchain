@@ -2,11 +2,14 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { REDIS_SERVER, TestRedis } from "@/redis/__fixtures__/test-redis";
+import { epochKey, headMatch, parseEpoch } from "@/redis/contract";
 import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
 import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
 import { recordCoverage } from "../../db/repositories/coverage";
+import { listTokens } from "../../db/repositories/tokens";
 import { v4 } from "../../discovery/__tests__/creation-fixtures";
 import { discoveryStreamId } from "../../discovery/run/streams";
 import { discoveryDeployments } from "../../discovery/targets";
@@ -46,13 +49,13 @@ function emptyDirectory(): string {
 const statuses = (report: { lastCycle: { deployments: { family: string; protocol: string; status: string; inserted: number }[] } }) =>
   Object.fromEntries(report.lastCycle.deployments.map(({ family, protocol, status, inserted }) => [`${family}:${protocol}`, [status, inserted]]));
 
-/** port 1 refuses: no test may reach a real cex Redis */
+/** port 1 refuses: no test may reach a real cex or dex Redis */
 const NO_REDIS = "redis://127.0.0.1:1";
 
-async function run(args = defaults, scenario = "success", directory?: string, cexRedis = NO_REDIS) {
+async function run(args = defaults, scenario = "success", directory?: string, cexRedis = NO_REDIS, dexRedis = NO_REDIS) {
   const cwd = directory ?? seeded();
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, script, ...args], {
-    cwd, env: { ...process.env, TRACKER_LIVE: "0", RUNNER_TEST_SCENARIO: scenario, CEX_REDIS_URL: cexRedis }, stdout: "pipe", stderr: "pipe",
+    cwd, env: { ...process.env, TRACKER_LIVE: "0", RUNNER_TEST_SCENARIO: scenario, CEX_REDIS_URL: cexRedis, DEX_V3_REDIS_URL: dexRedis }, stdout: "pipe", stderr: "pipe",
   });
   const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
   try {
@@ -142,6 +145,28 @@ describe("full runner", () => {
     expect(second.code).toBe(0);
     expect(second.report).toMatchObject({ lastStep: { kind: "restored", reason: "start", cursor: first.report.lastStep.cursor } });
   });
+  it("reads the whitelisted tokens once, after the steps, and keeps them for the next run", async () => {
+    const requests = (directory: string) => readFileSync(join(directory, "rpc-audit.jsonl"), "utf8").trim().split("\n")
+      .filter((line) => JSON.parse(line).method === "eth_call").length;
+    const first = await run(v2Only);
+    // the manual list's 7 tokens, and the native currency, which is not asked for
+    expect(first.report.tokens).toEqual({ known: 8, unreadable: [] });
+    expect(first.stdout).toContain("cycle 1: tokens 7 read, 0 unreadable");
+    expect(first.stdout.indexOf("v2 snapshotted")).toBeLessThan(first.stdout.indexOf("tokens 7 read"));
+    const asked = requests(first.cwd);
+    const second = await run(v2Only, "success", first.cwd);
+    expect(second.report.tokens).toEqual({ known: 8, unreadable: [] });
+    expect(second.stdout).not.toContain("tokens");
+    // the second run's blocks are covered already: no factory count, and no token either
+    expect(requests(first.cwd)).toBe(asked);
+    const db = openTrackerDb(join(first.cwd, "data/ETH.db"));
+    try {
+      const weth = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2";
+      expect(listTokens(db, "ETH").get(weth)).toEqual({ decimals: 18, symbol: "TOKEN" });
+    } finally { db.close(); }
+    const discoveryOnly = await run();
+    expect(discoveryOnly.report.tokens).toBeUndefined();
+  });
   it("steps v2, v4 and v3 by default, each from a snapshot at the same head", async () => {
     const t = await run(full);
     expect(t.stderr).toBe(""); expect(t.code).toBe(0);
@@ -203,6 +228,33 @@ describe("full runner", () => {
       expect(again.report).toMatchObject({ status: "completed" });
       expect(again.stderr).toContain("starting with the 2 tokens stored before");
     } finally { redis.stop(); }
+  });
+  it("with --publish runs on without a Redis, and ends by itself", async () => {
+    const t = await run(["ETH", "--publish", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle");
+    expect(t.code).toBe(143);
+    expect(t.report).toMatchObject({ publish: true, cycles: 2, failedCycles: 0, lastStep: { kind: "polled" },
+      published: { failures: 1, superseded: false, streams: [] } });
+    expect(t.stderr).toContain("[redis] not published, trying again in 10 s");
+    const without = await run(full);
+    expect(without.report).toMatchObject({ publish: false });
+    expect(without.report.published).toBeUndefined();
+  });
+  it.skipIf(!REDIS_SERVER)("with --publish writes each family's stream once it stands at the head, and withdraws the heads when stopped", async () => {
+    const redis = new TestRedis();
+    await redis.start();
+    try {
+      const t = await run(["ETH", "--publish", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle", undefined, NO_REDIS, redis.url);
+      expect(t.code).toBe(143);
+      expect(t.report.published).toMatchObject({ failures: 0, superseded: false });
+      expect(t.report.published.streams.map(({ stream, pools }: { stream: string; pools: number }) => [stream, pools]))
+        .toEqual([["v2", 0], ["v4:0x000000000004444c5dc75cb358380d2e3de08a90", 0], ["v3", 0]]);
+      // a snapshot alone is not published: the second cycle's step is the first that read up to the head
+      const changes = await redis.changes("ETH");
+      expect(changes.map((change) => change.kind === "step" ? change.stream : change.kind)).toEqual(["reset", "v2", "v4:0x000000000004444c5dc75cb358380d2e3de08a90", "v3"]);
+      expect(changes.map(({ seq }) => seq)).toEqual([0, 1, 2, 3]);
+      expect(parseEpoch(await redis.get(epochKey("ETH")))?.epoch).toBe(t.report.published.epoch);
+      expect(await redis.keys(headMatch("ETH"))).toEqual([]);
+    } finally { await redis.stop(); }
   });
   it("saves a final checkpoint when a signal stops it", async () => {
     const t = await run(["ETH", "--no-v4", "--no-v3", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle");

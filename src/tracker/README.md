@@ -40,6 +40,8 @@ it must not supply logs or advance processing on its own.
 - `whitelist/`: the effective token set, merged from the `TokenSource`s in `src/sources/`
   (manual lists `src/sources/manual/tokens.<CHAIN>.json`; `cex/`, the CEX project's exchanges over
   Redis; `binance/` for test runs only; bridge lists later) with roles and guards.
+- `tokens/`: decimals and symbol of every whitelisted token, read from the token once and kept in
+  the `tokens` table.
 - `v2/`: the v2 family: `Sync` state, reserve snapshots, pair selection, and the workflow that runs
   them once per head update.
 - `v4/`: PoolManager state kept from `Swap`, `ModifyLiquidity` and `ProtocolFeeUpdated` logs, with
@@ -47,6 +49,8 @@ it must not supply logs or advance processing on its own.
   workflow that runs them once per head update. It runs unless `--no-v4`.
 - `v3/`: v3 pool state kept from each pool's own `Swap`, `Mint` and `Burn` logs, with a tick band
   per pool read from the pool contract; it runs unless `--no-v3`.
+- `src/redis/` (beside this folder): the `dex:v3` contract, and the publisher that keeps Redis equal
+  to the state streams with `--publish`.
 - `metrics/`: per-stream counters and a JSON line every 60 seconds.
 - `runner/`: discovery cycles, head observations, request/time budgets and shutdown.
 
@@ -132,6 +136,7 @@ bun --no-env-file src/main.ts ETH --once --max-requests=200 --max-seconds=120
 bun --no-env-file src/main.ts ETH --discovery-only --once --max-requests=120 --max-seconds=120
 bun --no-env-file src/main.ts ETH --binance-targets --max-requests=2000 --max-seconds=900
 bun --no-env-file src/main.ts ETH --cex-targets --max-requests=6000 --max-seconds=3600
+bun --no-env-file src/main.ts ETH --cex-targets --publish --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/tools/cex-tokens-probe.ts ETH
 bun --no-env-file src/tools/census.ts ETH v4 --max-requests=1800 --max-seconds=900
 bun --no-env-file src/tools/discover.ts ETH v3 uniswap --max-requests=5000 --max-seconds=3600
@@ -189,6 +194,33 @@ their contracts, walks equal QuoterV2) and with v2 and v4 in the runner on 2026-
 all three on the real database (2026-11-16, 1.5 h) ended with every checkpoint equal to the chain
 (`runner/__tests__/soak-conformance.live.test.ts`), after which they became the default.
 
+Token metadata: at the end of a cycle, after the state steps, the runner reads `decimals` and `symbol`
+of the whitelisted tokens it does not know, 128 per request, and stores each request's tokens before
+the next. A contract without the function may burn all the gas of the request, so a request that
+fails as a whole is split, a token that fails beside others is asked again alone, and only one that
+fails alone is unreadable; it is asked again at the next start. An old token's `bytes32` symbol is
+read too, and a token without a symbol is kept. The native currency takes its wrapped token's. A
+failed request fails the cycle, as any other does. The report lists the counts under `tokens`.
+
+Redis output (D46): with `--publish` each family is written to the Redis at `DEX_V3_REDIS_URL` (by
+default `redis://127.0.0.1:6381`, the tracker's own; `DEX_REDIS_URL` is the old plane's) right after
+its step, when that step read up to the head; a restored or just snapshotted stream waits for its next
+such step, so `--once` publishes nothing. `src/redis/contract.ts` says what is written and how to read
+it; it imports nothing, so a consumer copies it.
+- Only a pool that can be priced has a record: `synced`, with liquidity, of a known fee, and with both
+  tokens' decimals known. The others stay tracked and get one when that changes.
+- What changed is found by comparing the held states with the ones last written: an unchanged pool is
+  the same object (`stream.states()`). With 18,466 pools and a local Redis, a step in which nothing
+  changed cost about 2 ms for all three families.
+- A step's records, its entry in the changes stream and its head record are one transaction. A first
+  publish or a replaced stream takes several, of up to 500 records, with the head in the last.
+- One connection is one epoch. After any error the connection is closed and the runner goes on; at
+  most every 10 s it tries again, with a new epoch that clears what was there and writes everything.
+- A second publisher for the same chain takes over, and the first stops publishing for good.
+- A clean stop withdraws the heads; after a crash they expire in 60 s.
+- Metrics: streams `redis:<stream>` with `publish` (ms of one write) and `block-age` (from the block's
+  own time to its write). The report lists epoch, failures and records under `published`.
+
 Contract reads at a block go through `providers/multicall.ts`: one `eth_call` per page, sized by
 the endpoint's measured `maxMulticallCalls` (256 when unmeasured). A refused request is the
 endpoint's failure and the page is read from another endpoint; only a call the contract itself
@@ -236,5 +268,6 @@ are saved in `data/`. Simulated forks test rollback/reorg behavior; short live s
 establish a reliable long-term reorg frequency.
 
 Phase 4 still needs the v2 pool-selection thresholds, K, reserve floor, re-evaluation interval
-and Binance endpoint. Phase 5 adds Redis publication/reconnect behavior.
+and Binance endpoint. Phase 5's publisher is tested against a real `redis-server` on a free port (the
+tests are skipped where there is none) and has not run on the VPS yet.
 Phase 6 supplies the v4 snapshot/tick workflow and real gap policy. V3 work remains parked.

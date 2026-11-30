@@ -11,7 +11,8 @@ export type LogPage = {
   /** Set on a page that is one block read by its hash: exactly that block's logs, on that fork. */
   blockHash?: Hash;
 };
-export type BlockHeader = Readonly<BlockRef & { parentHash: Hash }>;
+/** `timestamp` (unix seconds) is on the head tracker's headers; one read only to check a hash leaves it out. */
+export type BlockHeader = Readonly<BlockRef & { parentHash: Hash; timestamp?: bigint }>;
 
 /** One page per call; the caller loops, starting each request at the previous page's `to + 1`. */
 export interface LogSource {

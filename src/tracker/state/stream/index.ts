@@ -85,6 +85,14 @@ export class StateStream<State extends object, Event> {
     return new Map(this.core.current.statuses);
   }
 
+  /**
+   * The held states themselves, for a reader that copies nothing and edits nothing. A state is
+   * replaced when it changes and never edited, so the same object means an unchanged pool.
+   */
+  states(): ReadonlyMap<PoolId, Readonly<State>> {
+    return this.core.current.states;
+  }
+
   snapshot(): StreamSnapshot<State> {
     const { cursor, states, statuses } = this.core.current;
     return structuredClone({ scope: this.scope, cursor, states, statuses });

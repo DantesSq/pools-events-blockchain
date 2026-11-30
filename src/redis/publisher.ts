@@ -1,0 +1,255 @@
+import type { Address } from "viem";
+import { getV2Protocol, isV2ProtocolId } from "@/pools/v2/protocols/registry";
+import type { TrackerDb } from "@/tracker/db/open";
+import { listPoolsByIds, type TokenPairPool } from "@/tracker/db/repositories/pools";
+import { discoveryDeployments } from "@/tracker/discovery/targets";
+import type { BlockHeader } from "@/tracker/logs/types";
+import type { StreamMetrics } from "@/tracker/metrics/collector";
+import type { StateStream } from "@/tracker/state/stream";
+import type { StreamScope } from "@/tracker/state/types";
+import type { PoolId } from "@/tracker/state/undo-journal";
+import type { TokenCatalog } from "@/tracker/tokens";
+import type { V2Stream, V2TrackedState } from "@/tracker/v2/state";
+import type { V3Stream, V3TrackedState } from "@/tracker/v3/state";
+import type { V4Stream, V4TrackedState } from "@/tracker/v4/state";
+import type { NormalizedChain } from "@/types/chains";
+import { PublishConnection, SupersededError } from "./connection";
+import { CONTRACT_VERSION, type StreamId, type WireHead, type WirePool, type WireToken } from "./contract";
+import { PublishedPools } from "./published-pools";
+import { ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
+
+/** between a failure and the next try: a Redis that hangs must not cost every step its timeout */
+const RETRY_MS = 10_000;
+
+export type PublishResult =
+  | { kind: "published"; records: number; removed: number }
+  | { kind: "failed"; error: unknown }
+  /** waiting for the next try, or given up to another publisher */
+  | { kind: "paused" };
+
+export type RedisPublisherOptions = {
+  url: string;
+  chain: NormalizedChain;
+  db: TrackerDb;
+  tokens: Pick<TokenCatalog, "get">;
+  /** the metrics of one state stream's output */
+  metrics?: (stream: StreamId) => StreamMetrics;
+  commandTimeoutMs?: number;
+  retryMs?: number;
+  now?: () => number;
+  log?: Pick<Console, "info" | "warn" | "error">;
+};
+
+type StreamOutput = { pools: PublishedPools; registry: Map<PoolId, TokenPairPool>; block: BlockHeader | undefined };
+type Priceable<State> = (state: State) => boolean;
+/** nothing when the record cannot be made: the protocol's fee or the pool's spacing is not known */
+type Encode<State> = (facts: PoolFacts, state: State, pool: TokenPairPool) => WirePool | undefined;
+
+/**
+ * Keeps Redis equal to the state streams (D46), one call per stream that has just read up to the
+ * head. Everything that can fail is contained here: the tracker runs on without Redis, and the next
+ * call that reaches it starts a new epoch and writes everything again.
+ */
+export class RedisPublisher {
+  private readonly options: RedisPublisherOptions;
+  private readonly now: () => number;
+  private readonly log: Pick<Console, "info" | "warn" | "error">;
+  private connection: PublishConnection | undefined;
+  private streams = new Map<StreamId, StreamOutput>();
+  private retryAt = 0;
+  private superseded = false;
+  private failures = 0;
+
+  constructor(options: RedisPublisherOptions) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+    this.log = options.log ?? console;
+  }
+
+  publishV2(stream: V2Stream, head: BlockHeader): Promise<PublishResult> {
+    return this.publish(stream, head, v2Priceable, encodeV2);
+  }
+
+  publishV3(stream: V3Stream, head: BlockHeader): Promise<PublishResult> {
+    return this.publish(stream, head, ticksPriceable, encodeV3);
+  }
+
+  publishV4(stream: V4Stream, head: BlockHeader): Promise<PublishResult> {
+    return this.publish(stream, head, ticksPriceable, encodeV4);
+  }
+
+  status() {
+    return {
+      epoch: this.connection?.epoch, failures: this.failures, superseded: this.superseded,
+      streams: [...this.streams].map(([stream, { pools, block }]) => ({ stream, pools: pools.size, block: block?.number })),
+    };
+  }
+
+  /** Never throws: a stop must not depend on Redis. */
+  async close(): Promise<void> {
+    const connection = this.connection;
+    this.connection = undefined;
+    if (!connection) return;
+    try { await connection.retire(); }
+    catch (error) { this.log.warn(`[redis] heads not withdrawn, they expire by themselves: ${messageOf(error)}`); }
+    finally { connection.close(); }
+  }
+
+  /** `head` is the block the stream's cursor stands at. */
+  private async publish<State extends object, Event>(
+    stream: StateStream<State, Event>,
+    head: BlockHeader,
+    priceable: Priceable<State>,
+    encode: Encode<State>,
+  ): Promise<PublishResult> {
+    if (this.superseded || this.now() < this.retryAt) return { kind: "paused" };
+    const id = streamIdOf(stream.scope);
+    const metrics = this.options.metrics?.(id);
+    const began = performance.now();
+    try {
+      const connection = await this.connected();
+      const { records, removed, moved } = await this.write(connection, id, stream, head, priceable, encode);
+      metrics?.time("publish", performance.now() - began);
+      metrics?.page(records + removed);
+      if (moved && head.timestamp !== undefined) metrics?.time("block-age", this.now() - Number(head.timestamp) * 1000);
+      return { kind: "published", records, removed };
+    } catch (error) {
+      metrics?.error(error);
+      this.disconnect(error);
+      return { kind: "failed", error };
+    }
+  }
+
+  private async write<State extends object, Event>(
+    connection: PublishConnection,
+    id: StreamId,
+    stream: StateStream<State, Event>,
+    head: BlockHeader,
+    priceable: Priceable<State>,
+    encode: Encode<State>,
+  ) {
+    const output = this.outputOf(id);
+    const { pools } = output;
+    const states = stream.states();
+    const statuses = stream.statuses();
+    const { changed, gone } = pools.compare(states, statuses);
+    const candidates = changed.filter((poolId) => statuses.get(poolId) === "synced" && priceable(states.get(poolId)! as State));
+    this.loadRegistry(output, stream.scope, candidates);
+
+    const records: WirePool[] = [];
+    const removed: PoolId[] = [];
+    const usable = new Set(candidates);
+    for (const poolId of changed) {
+      const state = states.get(poolId)! as State;
+      const made = usable.has(poolId) ? this.recordOf(id, poolId, state, output, encode) : "unpriceable";
+      if (typeof made !== "string") records.push(made);
+      else if (pools.has(poolId)) removed.push(poolId);
+      pools.look(poolId, { state, status: statuses.get(poolId) }, typeof made === "string" ? made : "published");
+    }
+    for (const poolId of gone) {
+      if (pools.has(poolId)) removed.push(poolId);
+      pools.forget(poolId);
+      output.registry.delete(poolId);
+    }
+
+    const wireHead: WireHead = {
+      v: CONTRACT_VERSION, epoch: connection.epoch, stream: id, block: Number(head.number), hash: head.hash,
+      blockTime: head.timestamp === undefined ? null : Number(head.timestamp), publishedAt: this.now(), pools: pools.size,
+    };
+    const moved = output.block?.hash !== head.hash;
+    if (moved || records.length > 0 || removed.length > 0) await connection.writeStep({ stream: id, records, removed, head: wireHead });
+    else await connection.refreshHead(wireHead);
+    output.block = head;
+    return { records: records.length, removed: removed.length, moved };
+  }
+
+  private recordOf<State>(id: StreamId, poolId: PoolId, state: State, output: StreamOutput, encode: Encode<State>): WirePool | "unpriceable" | "waiting" {
+    const pool = output.registry.get(poolId);
+    if (!pool) return "unpriceable";
+    const token0 = this.tokenOf(pool.token0);
+    const token1 = this.tokenOf(pool.token1);
+    if (!token0 || !token1) return "waiting";
+    const facts = { chain: this.options.chain, stream: id, id: poolId, protocol: pool.protocol, source: pool.sourceAddress, token0, token1 };
+    return encode(facts, state, pool) ?? "unpriceable";
+  }
+
+  private tokenOf(address: Address): WireToken | undefined {
+    const metadata = this.options.tokens.get(address);
+    return metadata && { address, decimals: metadata.decimals, symbol: metadata.symbol };
+  }
+
+  /** A pool's registry row never changes, so each is read once, and only for a pool that has something to publish. */
+  private loadRegistry(output: StreamOutput, scope: StreamScope, poolIds: readonly PoolId[]): void {
+    const missing = poolIds.filter((poolId) => !output.registry.has(poolId));
+    if (missing.length === 0) return;
+    const { db, chain } = this.options;
+    const sources = scope.family === "v4"
+      ? [scope.stream as Address]
+      : discoveryDeployments(chain).filter(({ target }) => target.family === scope.family).map(({ target }) => target.sourceAddress);
+    for (const pool of listPoolsByIds(db, { chain, family: scope.family }, sources, missing)) output.registry.set(pool.poolId, pool);
+  }
+
+  private outputOf(id: StreamId): StreamOutput {
+    let output = this.streams.get(id);
+    if (!output) {
+      output = { pools: new PublishedPools(), registry: new Map(), block: undefined };
+      this.streams.set(id, output);
+    }
+    return output;
+  }
+
+  private async connected(): Promise<PublishConnection> {
+    if (this.connection) return this.connection;
+    const { url, chain, commandTimeoutMs } = this.options;
+    const connection = new PublishConnection(url, chain, commandTimeoutMs);
+    try {
+      await connection.start(this.now());
+    } catch (error) {
+      connection.close();
+      throw error;
+    }
+    // the epoch cleared Redis: what was published before counts for nothing
+    this.streams = new Map();
+    this.connection = connection;
+    this.log.info(`[redis] publishing ${chain}, epoch ${connection.epoch}`);
+    return connection;
+  }
+
+  private disconnect(error: unknown): void {
+    this.connection?.close();
+    this.connection = undefined;
+    this.failures++;
+    if (error instanceof SupersededError) {
+      this.superseded = true;
+      this.log.error(`[redis] publishing stopped: ${error.message}`);
+      return;
+    }
+    const retryMs = this.options.retryMs ?? RETRY_MS;
+    this.retryAt = this.now() + retryMs;
+    this.log.warn(`[redis] not published, trying again in ${retryMs / 1000} s: ${messageOf(error)}`);
+  }
+}
+
+/** v4's stream is named by its PoolManager; v2's and v3's is the family itself */
+function streamIdOf(scope: StreamScope): StreamId {
+  return scope.family === "v4" ? `v4:${scope.stream}` : scope.family;
+}
+
+function encodeV2(facts: PoolFacts, state: V2TrackedState, pool: TokenPairPool): WirePool | undefined {
+  if (!isV2ProtocolId(pool.protocol)) return undefined;
+  const { fee } = getV2Protocol(pool.protocol);
+  // a fee read per pair or per pool is not tracked yet
+  return fee.kind === "static" ? v2Record(facts, state, fee.bps) : undefined;
+}
+
+function encodeV3(facts: PoolFacts, state: V3TrackedState, pool: TokenPairPool): WirePool | undefined {
+  return state.band && pool.tickSpacing !== null ? v3Record(facts, state, state.band, pool.tickSpacing) : undefined;
+}
+
+function encodeV4(facts: PoolFacts, state: V4TrackedState, pool: TokenPairPool): WirePool | undefined {
+  return state.band && pool.tickSpacing !== null ? v4Record(facts, state, state.band, pool.tickSpacing) : undefined;
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

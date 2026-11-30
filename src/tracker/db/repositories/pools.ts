@@ -190,6 +190,25 @@ export interface TokenPairPool {
 }
 
 /**
+ * Pools of one family by id. The sources are named too: they come before the id in the primary
+ * key, so without them every lookup would walk the whole family.
+ */
+export function listPoolsByIds(
+  db: TrackerDb,
+  scope: Pick<PoolScope, "chain" | "family">,
+  sources: readonly Address[],
+  ids: readonly RegistryRecord["poolId"][]
+): TokenPairPool[] {
+  return db
+    .query<TokenPairRow, [string, string, string, string]>(
+      `SELECT ${TOKEN_PAIR_COLUMNS} FROM pools WHERE chain = ? AND family = ? ` +
+        "AND source_address IN (SELECT value FROM json_each(?)) AND pool_id IN (SELECT value FROM json_each(?))"
+    )
+    .all(scope.chain, scope.family, JSON.stringify(sources.map((source) => source.toLowerCase())), JSON.stringify(ids))
+    .map(toTokenPairPool);
+}
+
+/**
  * Pools of one family whose BOTH tokens are in `tokens` — the tracking rule's registry query.
  * The set travels as one JSON array so its size never meets SQLite's bound-variable limit, and
  * each side still hits its `(chain, tokenN)` index.
@@ -201,13 +220,24 @@ export function listPoolsByTokens(
 ): TokenPairPool[] {
   const list = JSON.stringify([...new Set([...tokens].map((token) => token.toLowerCase()))]);
   return db
-    .query<{ pool_id: RegistryRecord["poolId"]; source_address: Address; protocol: string; token0: Address; token1: Address; tick_spacing: number | null; hooks: Address | null; fee: number | null }, [string, string, string, string]>(
-      "SELECT pool_id, source_address, protocol, token0, token1, tick_spacing, hooks, fee FROM pools WHERE chain = ? AND family = ? " +
+    .query<TokenPairRow, [string, string, string, string]>(
+      `SELECT ${TOKEN_PAIR_COLUMNS} FROM pools WHERE chain = ? AND family = ? ` +
         "AND token0 IN (SELECT value FROM json_each(?)) AND token1 IN (SELECT value FROM json_each(?)) ORDER BY pool_id"
     )
     .all(scope.chain, scope.family, list, list)
-    .map((row) => ({
-      poolId: row.pool_id, sourceAddress: row.source_address, protocol: row.protocol, token0: row.token0, token1: row.token1,
-      tickSpacing: row.tick_spacing, hooks: row.hooks, fee: row.fee,
-    }));
+    .map(toTokenPairPool);
+}
+
+type TokenPairRow = {
+  pool_id: RegistryRecord["poolId"]; source_address: Address; protocol: string; token0: Address; token1: Address;
+  tick_spacing: number | null; hooks: Address | null; fee: number | null;
+};
+
+const TOKEN_PAIR_COLUMNS = "pool_id, source_address, protocol, token0, token1, tick_spacing, hooks, fee";
+
+function toTokenPairPool(row: TokenPairRow): TokenPairPool {
+  return {
+    poolId: row.pool_id, sourceAddress: row.source_address, protocol: row.protocol, token0: row.token0, token1: row.token1,
+    tickSpacing: row.tick_spacing, hooks: row.hooks, fee: row.fee,
+  };
 }

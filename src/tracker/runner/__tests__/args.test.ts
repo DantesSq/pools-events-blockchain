@@ -3,9 +3,9 @@ import { parseRunnerArgs } from "../args";
 
 it("parses both modes and requires bounded execution", () => {
   expect(parseRunnerArgs(["ETH", "--discovery-only", "--once", "--max-requests=100", "--max-seconds=60"]))
-    .toEqual({ chain: "ETH", discoveryOnly: true, once: true, migrate: false, cexTargets: false, binanceTargets: false, v4: false, v3: false, maxRequests: 100, maxSeconds: 60 });
+    .toEqual({ chain: "ETH", discoveryOnly: true, once: true, migrate: false, cexTargets: false, binanceTargets: false, v4: false, v3: false, publish: false, maxRequests: 100, maxSeconds: 60 });
   expect(parseRunnerArgs(["ETH", "--max-requests=100", "--max-seconds=60"]))
-    .toEqual({ chain: "ETH", discoveryOnly: false, once: false, migrate: false, cexTargets: false, binanceTargets: false, v4: true, v3: true, maxRequests: 100, maxSeconds: 60 });
+    .toEqual({ chain: "ETH", discoveryOnly: false, once: false, migrate: false, cexTargets: false, binanceTargets: false, v4: true, v3: true, publish: false, maxRequests: 100, maxSeconds: 60 });
   expect(parseRunnerArgs(["ETH", "--discovery-only", "--migrate", "--max-requests=100", "--max-seconds=60"]).migrate).toBe(true);
   for (const args of [[], ["ETH"], ["ETH", "--discovery-only"],
     ["ETH", "--discovery-only", "--max-requests=0", "--max-seconds=60"],
@@ -31,6 +31,11 @@ it("takes CEX targets only in the full mode, and not together with Binance's", (
   expect(parseRunnerArgs(["ETH", "--cex-targets", "--max-requests=100", "--max-seconds=60"])).toMatchObject({ cexTargets: true, binanceTargets: false });
   expect(() => parseRunnerArgs(["ETH", "--discovery-only", "--cex-targets", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");
   expect(() => parseRunnerArgs(["ETH", "--cex-targets", "--binance-targets", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");
+});
+
+it("publishes only when asked to, and only in the full mode", () => {
+  expect(parseRunnerArgs(["ETH", "--publish", "--max-requests=100", "--max-seconds=60"]).publish).toBe(true);
+  expect(() => parseRunnerArgs(["ETH", "--discovery-only", "--publish", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");
 });
 
 it("takes Binance targets only in the full mode", () => {

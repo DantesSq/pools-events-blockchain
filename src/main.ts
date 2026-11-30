@@ -6,6 +6,7 @@ import { DISCOVERY_BLOCKS_BY_HASH, HeadDiscovery, type HeadDiscoveryResult } fro
 import type { BlockRef } from "@/tracker/discovery/types";
 import { HeadTracker } from "@/tracker/logs/head-tracker";
 import { JournalLogSource } from "@/tracker/logs/journal-source";
+import type { BlockHeader } from "@/tracker/logs/types";
 import { createTrackerMetrics, type StreamMetrics } from "@/tracker/metrics/collector";
 import { startMetricsReporter } from "@/tracker/metrics/report";
 import { RpcError } from "@/tracker/providers/errors";
@@ -16,6 +17,9 @@ import { pollHead } from "@/tracker/runner/heads";
 import { createRunnerRuntime } from "@/tracker/runner/runtime";
 import { stateFamilies } from "@/tracker/runner/state-families";
 import { startWhitelist } from "@/tracker/runner/whitelist";
+import { dexRedisUrl } from "@/redis/connection";
+import { RedisPublisher } from "@/redis/publisher";
+import { TokenCatalog } from "@/tracker/tokens";
 import { V2Workflow, type V2StepResult } from "@/tracker/v2/workflow";
 import { V3Workflow, type V3StepResult } from "@/tracker/v3/workflow";
 import { V4Workflow, type V4StepResult } from "@/tracker/v4/workflow";
@@ -24,7 +28,8 @@ import type { WhitelistManager } from "@/tracker/whitelist/manager";
 /**
  * One head observation per cycle, handed to discovery and, unless `--discovery-only`, to the v2
  * state workflow, to one v4 workflow per PoolManager of the chain unless `--no-v4`, and to the
- * chain's one v3 workflow unless `--no-v3`. Redis publication joins in Phase 5.
+ * chain's one v3 workflow unless `--no-v3`. With `--publish` each family is written to Redis as
+ * soon as its own step has read up to the head.
  */
 export async function main(args: string[]): Promise<number> {
   if (args.length === 1 && args[0] === "--help") { console.log(runnerUsage); return 0; }
@@ -39,6 +44,9 @@ export async function main(args: string[]): Promise<number> {
   const reportPath = `data/tracker.${config.chain}.${startedAt.replaceAll(":", "-")}.json`;
   let db: TrackerDb | undefined;
   let whitelist: WhitelistManager | undefined;
+  let tokens: TokenCatalog | undefined;
+  let publisher: RedisPublisher | undefined;
+  let published: ReturnType<RedisPublisher["status"]> | undefined;
   let v2: V2Workflow | undefined;
   let v4: { poolManager: string; workflow: V4Workflow }[] = [];
   let v3: V3Workflow | undefined;
@@ -62,6 +70,10 @@ export async function main(args: string[]): Promise<number> {
     const discoveryMetrics = metrics.stream("discovery");
     if (!options.discoveryOnly) {
       whitelist = await startWhitelist(db, config, options);
+      tokens = new TokenCatalog({ db, pool: runtime.pool, config });
+      if (options.publish) {
+        publisher = new RedisPublisher({ url: dexRedisUrl(), chain: config.chain, db, tokens, metrics: (stream) => metrics.stream(`redis:${stream}`) });
+      }
       v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, metrics: metrics.stream("state:v2") });
       const families = stateFamilies(config.chain, options);
       if (families.missing.length > 0) console.log(`[tracker] ${config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
@@ -97,6 +109,8 @@ export async function main(args: string[]): Promise<number> {
             lastStep = await v2.step(update, whitelist.effective());
             stateSteps.push(timeStep(metrics.stream("state:v2"), lastStep, began));
             console.log(`[tracker] ${config.chain} cycle ${cycles}: v2 ${lastStep.kind}, cursor ${v2.stream?.cursor().number ?? "none"}`);
+            const head = headReached(lastStep);
+            if (publisher && v2.stream && head) await publisher.publishV2(v2.stream, head);
           }
           if (whitelist && v4.length > 0) {
             const steps: typeof lastV4Steps = [];
@@ -107,6 +121,8 @@ export async function main(args: string[]): Promise<number> {
               const pools = workflow.stream?.statuses().size ?? 0;
               steps.push({ poolManager, step, pools });
               console.log(`[tracker] ${config.chain} cycle ${cycles}: v4 ${step.kind}, cursor ${workflow.stream?.cursor().number ?? "none"}, ${pools} pools`);
+              const head = headReached(step);
+              if (publisher && workflow.stream && head) await publisher.publishV4(workflow.stream, head);
             }
             lastV4Steps = steps;
           }
@@ -117,8 +133,19 @@ export async function main(args: string[]): Promise<number> {
             const pools = v3.stream?.statuses().size ?? 0;
             lastV3Step = { step, pools };
             console.log(`[tracker] ${config.chain} cycle ${cycles}: v3 ${step.kind}, cursor ${v3.stream?.cursor().number ?? "none"}, ${pools} pools`);
+            const head = headReached(step);
+            if (publisher && v3.stream && head) await publisher.publishV3(v3.stream, head);
           }
           if (stateSteps.length > 1) timeCycle(metrics.stream("runner"), stateSteps);
+          // last, so reading new tokens delays no pool's update
+          if (whitelist && tokens) {
+            const began = performance.now();
+            const { found, unreadable } = await tokens.update(whitelist.effective().tokens.keys(), update.head);
+            if (found + unreadable > 0) {
+              metrics.stream("runner").time("tokens", performance.now() - began);
+              console.log(`[tracker] ${config.chain} cycle ${cycles}: tokens ${found} read, ${unreadable} unreadable`);
+            }
+          }
         }
         completed = true;
       } catch (error) {
@@ -155,6 +182,9 @@ export async function main(args: string[]): Promise<number> {
         catch (error) { console.error(`[tracker] final v3 checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
       }
     }
+    // an open connection would keep the process alive
+    published = publisher?.status();
+    await publisher?.close();
     whitelist?.stop();
     reporter.flush(); reporter.stop(); runtime.close();
     db?.close();
@@ -162,12 +192,17 @@ export async function main(args: string[]): Promise<number> {
   const budget = runtime.snapshot();
   await writeFile(reportPath, JSON.stringify({ stage: "4f", startedAt,
     status: budget.stopReason ? "stopped" : failure ? "failed" : "completed", ...options, ...budget,
-    cycles, failedCycles, lastCycleError, lastCycle, lastStep, lastV4Steps, lastV3Step, finalCheckpoint, finalV4Checkpoints, finalV3Checkpoint, failure, metrics: metrics.snapshot(), endpoints: runtime.pool.stats(),
+    cycles, failedCycles, lastCycleError, lastCycle, lastStep, lastV4Steps, lastV3Step, tokens: tokens && { known: tokens.size, unreadable: tokens.unreadable }, published, finalCheckpoint, finalV4Checkpoints, finalV3Checkpoint, failure, metrics: metrics.snapshot(), endpoints: runtime.pool.stats(),
   }, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
   console.log(`[tracker] report: ${reportPath}`);
   if (budget.stopReason === "SIGINT") return 130;
   if (budget.stopReason === "SIGTERM") return 143;
   return failure || budget.stopReason ? 2 : 0;
+}
+
+/** The block a step's stream stands at, when the step verified it as the head: only then is the stream published. */
+function headReached(step: V2StepResult | V3StepResult | V4StepResult): BlockHeader | undefined {
+  return step.kind === "polled" && step.poll.kind === "processed" ? step.poll.head : undefined;
 }
 
 type TimedStep = { label: string; ms: number };

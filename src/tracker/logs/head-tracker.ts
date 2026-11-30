@@ -5,11 +5,11 @@ import { RpcError } from "../providers/errors";
 import type { RpcPool } from "../providers/pool";
 import type { BlockHeader, HeadUpdate } from "./types";
 
-function headerFrom(block: { number: bigint | null; hash: Hash | null; parentHash: Hash }, method: string): BlockHeader {
+function headerFrom(block: { number: bigint | null; hash: Hash | null; parentHash: Hash; timestamp?: bigint }, method: string): BlockHeader {
   if (block.number === null || block.hash === null || block.number < 0n) {
     throw new RpcError("Head request did not return a mined block", { method, knownKind: "behind-head" });
   }
-  return Object.freeze({ number: block.number, hash: block.hash, parentHash: block.parentHash });
+  return Object.freeze({ number: block.number, hash: block.hash, parentHash: block.parentHash, timestamp: block.timestamp });
 }
 
 export class HeadTracker {

@@ -1,4 +1,5 @@
 import { RedisClient } from "bun";
+import { withinTime } from "@/redis/within-time";
 import { CEX_CHAIN_KEY_PREFIX, type CexChainRow } from "./parse";
 
 /** The two read commands used: cex owns the keyspace, nothing here may write to it. */
@@ -29,12 +30,9 @@ export async function readCexChainRows(url: string, timeoutMs = READ_TIMEOUT_MS)
   const client = new RedisClient(url, {
     connectionTimeout: Math.min(CONNECT_TIMEOUT_MS, timeoutMs), autoReconnect: false, maxRetries: 0, enableOfflineQueue: false,
   });
-  const expired = Promise.withResolvers<never>();
-  const timer = setTimeout(() => expired.reject(new Error(`cex Redis: no answer within ${timeoutMs} ms`)), timeoutMs);
   try {
-    return await Promise.race([connectAndScan(client), expired.promise]);
+    return await withinTime(connectAndScan(client), timeoutMs, "cex Redis");
   } finally {
-    clearTimeout(timer);
     client.close();
   }
 }

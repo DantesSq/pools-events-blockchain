@@ -282,6 +282,24 @@ describe("state ownership", () => {
     expect(input).toEqual(before);
   });
 
+  it("hands out the held states, where the same object means an unchanged pool", () => {
+    const { stream } = setup();
+    const held = () => [stream.states().get(poolA), stream.states().get(poolB)];
+    const [a0, b0] = held();
+    expect(held()).toEqual([a0, b0]);
+    stream.applyPage(page([log(100n)]), block(100n));
+    const [a1, b1] = held();
+    expect(a1).not.toBe(a0); expect(b1).toBe(b0);
+    // an older state is left as it was
+    expect(a0!.value).toBe(0n);
+    stream.admit([[poolC, state()]], block(100n));
+    stream.markResyncing([poolB]);
+    stream.evict([poolC]);
+    expect(held()[0]).toBe(a1); expect(held()[1]).toBe(b0);
+    stream.rollback(block(99n));
+    expect(held()[0]).toBe(a0); expect(held()[1]).toBe(b0);
+  });
+
   it("normalizes pool IDs and source addresses without changing their identity", () => {
     const mixed = toHex(0xabcdef, { size: 20 });
     const upper = `0x${mixed.slice(2).toUpperCase()}` as typeof mixed;

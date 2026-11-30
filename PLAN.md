@@ -627,7 +627,7 @@ covered to block 26,101,086; census 544,219 pools; three v2 checkpoints, newest 
     hold no liquidity anywhere in their band.
   - Not run live yet with `--cex-targets`.
 
-Test state at this point (2026-11-30): full suite 1,260 pass, 0 fail, 50 live tests skipped
+Test state at this point (2026-11-30): full suite 1,306 pass, 0 fail, 50 live tests skipped
 (`bun --no-env-file test`); typecheck clean (`bunx tsc --noEmit -p .`).
 
 ---
@@ -682,13 +682,52 @@ through discovery and the registry.
 The CEX token source over Redis is done (D45, Part 1). A bridges source remains; the `TokenSource`
 interface takes it as it is.
 
-### Phase 5 — Redis publish + replica client
-Unix socket, `noeviction`, state rebuildable. Keys `pool:{chain}:{id}` (reserves or sqrtP/tick/L, fee,
-status, asOfBlock, schema version), `ticks:{chain}:{id}` (hot tier), `pools:{chain}`, `head:{chain}`,
-`epoch:{chain}`. One stream per chain, one entry per processed block (rollbacks are entries), `MAXLEN`
-trim, plain `XREAD`. Replica bootstrap: last id → epoch/index/snapshots → `XREAD` → apply if
-`update.block > pool.asOfBlock`; re-bootstrap on epoch change. Reconnect = new epoch.
-The v2 record = `V2TrackedState` + `feeBps` from the protocol descriptor + `unverifiedConnector` flag.
+### Phase 5 — Redis publish + replica client (D46)
+Our own contract, `dex:v3:*`, in its own Redis on `127.0.0.1:6381`, with no persistence and
+`noeviction`: the state can always be rebuilt. 6379 is the CEX project's and 6380 the old `dex`
+plane's (`dex:v2:*`, read by `dex-cex-arb/src/dex-redis`); neither is written to.
+- **When**: after each family's step that read up to the head, not once per cycle or per block. Cursors
+  are per state stream and one step may cover several blocks. A restored or just snapshotted stream
+  is published after its next such step.
+- **What changed**: the stream's current states compared with the ones last published. A state is
+  replaced, never edited in place, so an unchanged pool is the same object: new pools, evictions,
+  rollbacks, a replaced stream and a reconnect are all this one comparison. It needs a read of a
+  stream's states that does not copy them.
+- **Records**: one per pool with all that pricing it needs: tokens with decimals, fee, reserves, or
+  price, tick, liquidity and the ticks with their band's bounds (outside the band is unknown, not
+  empty). A v4 key holds the PoolManager, as a pool id is unique only inside it.
+- **Only usable pools**: a pool without liquidity, not `synced`, or with a token of unknown decimals
+  has no record. They stay tracked, so a record appears when liquidity arrives.
+- **Notifications**: one Redis stream per chain, trimmed, read with plain `XREAD`; one entry per
+  published step with the ids of its changed pools (several when it changes more than 500). A consumer then reads those records and never
+  orders by block number, which a reorg lowers. The records of a step and its entry are written together.
+- **Freshness**: a head record per state stream (block, its time, when it was written), which
+  expires after 60 s and is written only while the stream stands at the head. A pool's own record changes only when the pool does, so it says nothing
+  about freshness.
+- **Failures**: an error from Redis never reaches the runner's loop. Reconnect = new epoch and
+  everything written again; a consumer that sees a new epoch reads everything again.
+
+Steps, one approval each:
+1. Token decimals and symbols, read from the chain into the `tokens` table (`src/tracker/tokens/`):
+   done offline (2026-11-30), not yet run live. The VPS run gives the request count, how many tokens
+   are unreadable, and whether a contract that burns its gas fails a request as assumed.
+2. Contract and publisher (`src/redis/`, `--publish`), with offline tests and a real Redis on the
+   laptop: done (2026-11-30). Besides the design above: an epoch is one connection, and starting one
+   clears what was there; entries carry a `seq`, so a reader sees a trimmed one is missing; a second
+   publisher takes over and the first stops. Measured with the checkpoint at 26,430,334 (408 tokens,
+   18,466 pools): 3,873 records, 5.2 MB of Redis, first write 0.2 s for v2, 0.1 s for v3 and 0.2 s for
+   v4, a step with nothing changed about 2 ms in all. The sizes with the CEX targets come with step 4.
+3. Consumer client, and a check of Redis against the chain. The first consumer is a new bot in
+   `dex-cex-arb` that computes CEX-DEX spreads. No v4 tick walk was found in that project, and its
+   v3 walk is an older copy of ours, so the client brings ours. The contract is proven only once this
+   reader rebuilds the state from Redis: nothing should copy it before.
+4. A VPS run that measures block-to-Redis time, and the longest gap between two writes of a stream's
+   head: with a cycle of about 21 s and some much longer, the 60 s expiry may be too short. The port is
+   checked free first.
+5. Latency: a provisional estimate from the first `--cex-targets` run's metrics (its report is not in
+   yet) is 14–19 s on average and about
+   29 s at worst, most of it the 12 s wait between cycles and the families' steps one after another.
+   The budget stop goes here too, as every restart makes consumers read everything again.
 
 ### Phase 6 — v4 workflow, then v3
 State is kept from the PoolManager's logs (D34), for hookless pools only (D35), with depth as a
@@ -730,9 +769,8 @@ touched: plain functions if they hold no state, classes if they do. The one gene
 `groupForUndo` (`state/stream/prepare.ts`), becomes an array-returning function when next touched.
 Checkpoint restore, the witness reader's parent read and the head tracker keep their own header
 reads; `logs/canonical.ts` can take them over when they are next touched.
-A read of a stream's states that does not copy them: the v4 repair check copies every state once
-per block today, which is fine on ETH and too much for a chain with sub-second blocks; the Redis
-publisher will need the same read.
+The v3 and v4 repair check still copies every state once per block (`stream.snapshot()`), which is fine
+on ETH and too much for a chain with sub-second blocks; `stream.states()` reads them without a copy.
 
 ---
 
@@ -786,6 +824,7 @@ publisher will need the same read.
 | D43 | A v3 registry pool created but never initialized (`slot0` price 0) is `uninitialized`, not a failed read: it is held out of the stream and read again only on the steps that save a checkpoint (every `checkpointIntervalBlocks`), on a snapshot and after a restore. A pool initialized meanwhile joins up to one interval late; a failed read is still tried on the next update. Found in 7d: 2 such pools re-read every block, about 0.8 `eth_call` per block. Watching `Initialize` instead was not taken: `poolIdOf` drops an untracked pool's logs before decoding, so it would need its own path | `src/tracker/v3/snapshot.ts`, `src/tracker/v3/selection/update-tracked-pools.ts`, `src/tracker/v3/workflow/` |
 | D44 | After the soak (2026-11-16) and its live check (2026-11-18), the full mode steps v2, v4 and v3 by default; `--no-v4` and `--no-v3` leave one out, and `--v4` and `--v3` are refused. A family the chain registers no deployment of is left out with one log line, not an error, so one command fits every chain. Each family keeps its own state log query. Updates D38's "v4 runs only with `--v4`" | `src/tracker/runner/args.ts`, `src/tracker/runner/state-families.ts`, `src/main.ts` |
 | D45 | Production targets come from the CEX project's Redis (`--cex-targets`): every token any of its exchanges lists with a contract on the chain, with no minimum number of venues (a token on one exchange still matters for CEX-DEX use; 2+ venues would drop 63% of them), whatever its deposits' state. Polled every 10 minutes, read-only. A bad address is skipped, not fatal; closed venues are excluded by name because their keys never go; a stale row only means an extra token tracked. If the first read does not apply, stored CEX tokens are used, and with none stored the runner stops. Binance's list stays for local test runs, not together with it. Leaving out pools with no liquidity was not taken now: it needs a way to see liquidity arrive | `src/sources/cex/`, `src/tracker/runner/whitelist.ts`, `src/tracker/runner/args.ts` |
+| D46 | Redis output: a new contract, `dex:v3:*`, in its own Redis, not the old plane's `dex:v2:*`. There a pool is fresh only if rewritten within 60 s, which would mean rewriting every pool (about 58,000 with the CEX targets) every 40 s though almost none changed; here freshness belongs to the state stream. `dex-cex-arb` therefore needs a new reader. Only pools that can be priced are published; the empty ones stay tracked. Published per family step, by comparing states with what was last published | Phase 5, Part 2 |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).
