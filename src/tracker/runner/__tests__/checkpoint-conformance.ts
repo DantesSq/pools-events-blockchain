@@ -44,13 +44,32 @@ export async function compareNewestCheckpoints(cwd: string, options: { maxReques
   // the live object: the report shows the count as it stands when written
   report.conformanceBudget = budget;
 
+  await logStart(pool, "v2", held.v2);
   const v2 = { ...await compareV2(pool, held.v2, snapshotBlocks.v2), requests: budget.sent };
   report.v2 = v2;
+  logEnd(pool, report, "v2", v2.requests);
+  await logStart(pool, "v4", held.v4);
   const v4 = { ...await compareV4(pool, held.deployment, held.v4, held.v4Spacing, snapshotBlocks.v4), requests: budget.sent - v2.requests };
   report.v4 = v4;
+  logEnd(pool, report, "v4", v4.requests);
+  await logStart(pool, "v3", held.v3);
   const v3 = { ...await compareV3(pool, held.v3, held.v3Eligible, snapshotBlocks.v3), requests: budget.sent - v2.requests - v4.requests };
   report.v3 = v3;
+  logEnd(pool, report, "v3", v3.requests);
   return { v2, v4, v3, requests: budget.sent };
+}
+
+/** The checkpoint's distance from the head: state older than about 128 blocks is gone from endpoints that are not archives. */
+async function logStart(pool: RpcPool, family: string, checkpoint: EncodedCheckpoint) {
+  const head = await pool.use({ role: "head" }, (client) => client.getBlockNumber());
+  console.log(`[conformance] ${family}: ${checkpoint.states.size} states at ${checkpoint.cursor.number}, ${head - checkpoint.cursor.number} blocks behind the head`);
+}
+
+function logEnd(pool: RpcPool, report: Record<string, unknown>, family: string, requests: number) {
+  const endpoints = pool.stats();
+  report.endpoints = endpoints;
+  const errors = endpoints.filter(({ errorsByKind }) => Object.keys(errorsByKind).length > 0).map(({ url, errorsByKind }) => `${new URL(url).host} ${JSON.stringify(errorsByKind)}`);
+  console.log(`[conformance] ${family} done: ${requests} requests; endpoint errors so far: ${errors.join(", ") || "none"}`);
 }
 
 /** The assertions every live check of checkpoints shares; `changedByLogs` proves logs were applied after the snapshot. */

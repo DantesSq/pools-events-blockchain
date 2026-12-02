@@ -20,9 +20,13 @@ const targetSources = (process.env.TRACKER_TARGETS ?? BINANCE_SOURCE_ID).split("
 
 live("soak conformance — live", () => {
   it("every family's newest checkpoint in the real database equals the chain at its block", async () => {
+    const startedAt = Date.now();
     const cwd = copyDatabases("tracker-soak-conformance-");
+    console.log(`[soak conformance] database copied in ${Math.round((Date.now() - startedAt) / 1000)} s`);
     const path = join(root, "data", `soak-conformance.ETH.${new Date().toISOString().replaceAll(":", "-")}.json`);
     const report: Record<string, unknown> = { temporaryDatabases: true, maxRequests, targetSources };
+    // a timed-out test never reaches `finally`, so the report is also saved as it goes
+    const progress = setInterval(saveProgress, 60_000, path, report, startedAt);
     try {
       const checked = await compareNewestCheckpoints(cwd, { maxRequests, targetSources, report });
       const { v2, v4, v3 } = checked;
@@ -32,8 +36,19 @@ live("soak conformance — live", () => {
         `${v3.uninitialized.length} left out never initialized. ${checked.requests} requests; ${path}`);
       expectConformant(checked);
     } finally {
-      writeFileSync(path, JSON.stringify(report, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
+      clearInterval(progress);
+      saveReport(path, report);
       rmSync(cwd, { recursive: true, force: true });
     }
   }, 2_400_000);
 });
+
+function saveReport(path: string, report: Record<string, unknown>) {
+  writeFileSync(path, JSON.stringify(report, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
+}
+
+function saveProgress(path: string, report: Record<string, unknown>, startedAt: number) {
+  saveReport(path, report);
+  const budget = report.conformanceBudget as { sent: number } | undefined;
+  console.log(`[soak conformance] ${Math.round((Date.now() - startedAt) / 1000)} s: ${budget?.sent ?? 0} requests; ${path}`);
+}
