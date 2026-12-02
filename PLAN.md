@@ -674,11 +674,8 @@ v2 runs on the real databases (one bounded hour so far). What is left before it 
   SQLite transaction, freed by the OS when the process ends, kept by a paused one); a second writer
   stops before any request. Not in `openTrackerDb`, since tests open two writers on one file on
   purpose.
-- **What a restart costs with the CEX list** (Part 1): more than an hour off means a v4 snapshot of 9
-  to 13 minutes. Its pages are read one after another. See the v4 replay limit under Open in Part 3.
-- **`soak-conformance.live.test.ts` after a `--cex-targets` run**: it builds its whitelist with
-  Binance enabled, so it needs the run's source, and its 1,500-request budget covers about a third
-  of those pools.
+- **What a restart costs with the CEX list** (Part 1): more than 10 hours off (D47; was one hour)
+  means a v4 snapshot of 9 to 13 minutes. Its pages are read one after another.
 - **Re-probe the ETH endpoints**, from the VPS (a separate ask: its output replaces the measured
   values in `ethereum.ts`): blastapi, publicnode and 1rpc were unusable for the probe on 2026-09-30;
   in `log-discovery.live` on 2026-10-02 drpc failed all 9 log pages over old blocks (it served
@@ -751,6 +748,25 @@ Steps, one approval each:
    `dex-cex-arb` that computes CEX-DEX spreads. No v4 tick walk was found in that project, and its
    v3 walk is an older copy of ours, so the client brings ours. The contract is proven only once this
    reader rebuilds the state from Redis: nothing should copy it before.
+   - 3a, done (2026-12-02): `src/redis/client/` (`DexV3Replica`, `quoteExactInput`), relative imports
+     only, Redis as one `send(command, args)`. The v3 and v4 walks take an optional `window` (the
+     band): before, a walk ended at the outermost tick it was given, so a pool with only full-range
+     liquidity had a record and no quote. Offline tests on a real Redis with the real publisher.
+   - 3b, done (2026-12-02, `redis/__tests__/replica-conformance.live.test.ts`, from the laptop,
+     `data/replica-conformance.ETH.2026-12-02T16-31-19.673Z.json`): the runner with `--publish` and
+     the manual list (17 pairs, 91 of 329 v4 pools and 28 of 36 v3 pools with records), 13 cycles,
+     stopped by SIGTERM after a v3 head. The followed replica equals a fresh read (36 entries, one
+     reload on the first epoch's reset); every stream's last block is its final checkpoint's, every
+     record equals that checkpoint's state, and the checkpoints equal the chain; 45 quotes equal
+     QuoterV2 and V4Quoter, 13 of them across a band's empty part. 594 runner requests, 45 for the
+     checkpoints, 58 for quotes. With Binance's list the first try never published: the v4 snapshot
+     outlasted the 25-minute run while mevblocker timed out (65 times).
+   - Seen in 3b for step 4: with mevblocker timing out (47 times), steady cycles took 58 s on average
+     and 107 s at most, so a stream's head was rewritten up to 141 s apart and expired in between,
+     and blocks were 84 s old on average when their head appeared.
+   - 3c: the CEX-list checkpoints against the chain. `compareNewestCheckpoints` now takes the run's
+     `targetSources`, and `soak-conformance` passes `TRACKER_TARGETS` (default `binance`) with a
+     6,000-request budget. To run on the VPS after a `--cex-targets` run.
 4. A VPS run that measures block-to-Redis time, and the longest gap between two writes of a stream's
    head: with a cycle of about 21 s and some much longer, the 60 s expiry may be too short. The port is
    checked free first.
@@ -847,13 +863,14 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D37 | v4 tracking rule: every registry pool of the PoolManager with no hooks contract whose both tokens are whitelisted, the native currency included. No depth floor (as D17: empty pools are tracked) and no fee cap. Pools between the native currency and its wrapped token are left out: wrapping is always 1:1 | 6c, `src/tracker/v4/selection/` |
 | D38 | v4 workflow: no checkpoints until 6e has measured what a snapshot costs, so every start reads a snapshot at head (a departure from D8, for v4 only, to be decided then). A band is read again when the band asked for around the pool's current tick no longer fits inside the band held; the pool stays `synced`. v4 runs only with `--v4` until a soak run of v2, v3 and v4 together | 6d, `src/tracker/v4/workflow/`, `src/main.ts` |
 | D39 | A cycle that fails on its endpoints (any `RpcError` except `stuck-stream`, `invalid-request` and `execution`) is logged, counted and tried again on the next cycle, with no limit on how many in a row. A budget or signal stop, and every error that is not an `RpcError` (a factory-count mismatch, a coverage review, a lost head chain, a page that fails validation), still end the run. Amended by D41: a factory-count mismatch or a rejected creation log now withholds only that deployment's discovery and no longer ends the run | `runner/cycle-failure.ts`, `src/main.ts` |
-| D40 | After the 6e numbers: v4 saves checkpoints as v2 does (D8 holds for v4 too; this replaces the "no checkpoints" part of D38). Empty pools stay tracked (D37 unchanged; they are 9,629 of 11,439 pools and most of a snapshot's 441 requests). The gap replay limit stays at 300 blocks | `src/tracker/v4/workflow/`, `src/tracker/v4/state/codec.ts` |
+| D40 | After the 6e numbers: v4 saves checkpoints as v2 does (D8 holds for v4 too; this replaces the "no checkpoints" part of D38). Empty pools stay tracked (D37 unchanged; they are 9,629 of 11,439 pools and most of a snapshot's 441 requests). The gap replay limit stays at 300 blocks (3,000 since D47) | `src/tracker/v4/workflow/`, `src/tracker/v4/state/codec.ts` |
 | D41 | Head discovery: one `getLogs` per cycle for every registered deployment, filtered by their addresses (topic-only would pull every fork's `PairCreated`); a tip group and a catch-up group read side by side, one page each per cycle; a deployment more than `discoveryMaxLagBlocks` behind (per chain, ETH 10,000) is `waiting` for `discover`; each deployment commits alone, and a failure withholds only it; the v2 count check is absolute per page. The runner no longer runs the census, which stays an offline tool for unknown factories. Replaces the runner part of D30 (2 requests per new block instead of 3) | `discovery/head.ts`, `src/main.ts`, `src/chains/types.ts` |
 | D42 | v3 state: one stream per chain (`v3`), read by topic (`dense-topic`) across every registered v3 fork, not by an address list of tracked pools: 23.4 logs per block, 88% from registry pools (measured 2026-11-14), and a list would grow with every tracked pool. One `V3TrackedState` for every fork; each fork decodes its own logs (`decodePoolEvent`). A gap is read again as a snapshot. A log whose emitter is not tracked is dropped undecoded (`poolIdOf`, also for v2) | `src/tracker/v3/state/`, `src/tracker/state/stream/`, `src/pools/v3/protocols/` |
 | D43 | A v3 registry pool created but never initialized (`slot0` price 0) is `uninitialized`, not a failed read: it is held out of the stream and read again only on the steps that save a checkpoint (every `checkpointIntervalBlocks`), on a snapshot and after a restore. A pool initialized meanwhile joins up to one interval late; a failed read is still tried on the next update. Found in 7d: 2 such pools re-read every block, about 0.8 `eth_call` per block. Watching `Initialize` instead was not taken: `poolIdOf` drops an untracked pool's logs before decoding, so it would need its own path | `src/tracker/v3/snapshot.ts`, `src/tracker/v3/selection/update-tracked-pools.ts`, `src/tracker/v3/workflow/` |
 | D44 | After the soak (2026-11-16) and its live check (2026-11-18), the full mode steps v2, v4 and v3 by default; `--no-v4` and `--no-v3` leave one out, and `--v4` and `--v3` are refused. A family the chain registers no deployment of is left out with one log line, not an error, so one command fits every chain. Each family keeps its own state log query. Updates D38's "v4 runs only with `--v4`" | `src/tracker/runner/args.ts`, `src/tracker/runner/state-families.ts`, `src/main.ts` |
 | D45 | Production targets come from the CEX project's Redis (`--cex-targets`): every token any of its exchanges lists with a contract on the chain, with no minimum number of venues (a token on one exchange still matters for CEX-DEX use; 2+ venues would drop 63% of them), whatever its deposits' state. Polled every 10 minutes, read-only. A bad address is skipped, not fatal; closed venues are excluded by name because their keys never go; a stale row only means an extra token tracked. If the first read does not apply, stored CEX tokens are used, and with none stored the runner stops. Binance's list stays for local test runs, not together with it. Leaving out pools with no liquidity was not taken now: it needs a way to see liquidity arrive | `src/sources/cex/`, `src/tracker/runner/whitelist.ts`, `src/tracker/runner/args.ts` |
 | D46 | Redis output: a new contract, `dex:v3:*`, in its own Redis, not the old plane's `dex:v2:*`. There a pool is fresh only if rewritten within 60 s, which would mean rewriting every pool (about 58,000 with the CEX targets) every 40 s though almost none changed; here freshness belongs to the state stream. `dex-cex-arb` therefore needs a new reader. Only pools that can be priced are published; the empty ones stay tracked. Published per family step, by comparing states with what was last published | Phase 5, Part 2 |
+| D47 | Gap limits after measuring long replays (2026-12-02, `state/__tests__/gap-replay.live.test.ts`, from the laptop, `data/gap-replay.ETH.2026-12-02T14-02-09.190Z.json`). v4 replays up to 3,000 blocks (about 10 h; was 300, D40): 3,001 blocks took 103 s and about 105 requests against a CEX-list snapshot of about 13 minutes and 2,500. A replay costs about the same at any length, since the last 64 blocks are one page each and the older ones a few range pages; endpoint timeouts dominate (the laptop took 87 s for 256 blocks, the VPS 49 s for 249). 10,000 v4 blocks failed on every logs endpoint, so the limit stays at what worked. v3 keeps a snapshot past 64 blocks: 1,015 blocks took 171 s (21,563 logs, the whole chain's v3 logs) against a 62–120 s snapshot, and 3,000 failed like v4's 10,000. v2 unchanged (a 5 s snapshot). A replay that fails is tried again every cycle and never falls back to a snapshot, but its read pages stay applied | `src/tracker/v4/state/poller.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).
@@ -866,12 +883,6 @@ P1–P3 wait with the connectors (D33).
 
 ### Open (no proposal yet)
 - Trust/simulation check for connectors (fee-on-transfer, honeypot); until then every connector stays `unverified`.
-- v4 gap replay limit: kept at 300 blocks (D40). For the Binance list a snapshot is 441 requests,
-  so a replay would stay cheaper up to about 4,000 blocks; it only matters after more than an
-  hour of downtime, and both ways give the same state. With the CEX list a snapshot is about 2,500
-  requests and 9 to 13 minutes, and a replay of 249 blocks took 49 s and about 80 requests
-  (2026-11-30, Part 1), so the limit matters more. A replay of a few thousand blocks has not been
-  measured: the extra blocks are read as range pages, not one page per block.
 - Which endpoints other chains use for head triggers (WSS/flashblocks) — after ETH.
 
 ---

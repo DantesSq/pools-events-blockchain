@@ -37,9 +37,9 @@ export type CheckpointConformance = Awaited<ReturnType<typeof compareNewestCheck
  * no price. Each family's result lands in `report` as soon as it is known, so a failure keeps what
  * was compared.
  */
-export async function compareNewestCheckpoints(cwd: string, options: { maxRequests: number; snapshotBlocks?: SnapshotBlocks; report: Record<string, unknown> }) {
-  const { maxRequests, snapshotBlocks = {}, report } = options;
-  const held = readNewest(cwd);
+export async function compareNewestCheckpoints(cwd: string, options: { maxRequests: number; snapshotBlocks?: SnapshotBlocks; targetSources?: readonly string[]; report: Record<string, unknown> }) {
+  const { maxRequests, snapshotBlocks = {}, targetSources = [BINANCE_SOURCE_ID], report } = options;
+  const held = readNewest(cwd, targetSources);
   const { pool, budget } = budgetedPool(maxRequests);
   // the live object: the report shows the count as it stands when written
   report.conformanceBudget = budget;
@@ -68,14 +68,18 @@ export function expectConformant({ v2, v4, v3 }: CheckpointConformance) {
   expect(v3.missingWithPrice).toEqual([]);
 }
 
-/** The newest checkpoints, and from the whitelist the runs left in the database (no source is asked again) what comparing them needs. */
-function readNewest(cwd: string) {
+/**
+ * The newest checkpoints, and from the whitelist the runs left in the database (no source is asked
+ * again) what comparing them needs. `targetSources` must be the ones the run took its targets from:
+ * the stored rows of any other would widen the eligible pools.
+ */
+function readNewest(cwd: string, targetSources: readonly string[]) {
   const { deployment } = resolveV4Venue("uniswap", "ETH");
   // read-write although only read: a fresh copy of a WAL file has no -shm yet, and a read-only connection cannot create one
   const db = openTrackerDb(join(cwd, "data/ETH.db"));
   try {
     const settings = defaultWhitelistConfig(ETHEREUM);
-    settings.sources[BINANCE_SOURCE_ID] = { enabled: true };
+    for (const source of targetSources) settings.sources[source] = { enabled: true };
     const whitelist = createWhitelistManager({ db, config: settings, sources: [] }).effective();
     return {
       deployment,

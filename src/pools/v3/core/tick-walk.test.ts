@@ -319,3 +319,31 @@ describe("walkExactInput — the pool's MIN_TICK/MAX_TICK clamp at the edge of t
     expect(r.status).toBe("ok");
   });
 });
+
+describe("walkExactInput — a window of known ticks", () => {
+  // a full-range position only: no initialized tick inside the two words either side of the price
+  const pool = { sqrtPriceX96: getSqrtRatioAtTick(0), tick: 0, liquidity: 10n ** 18n, fee: 3000, tickSpacing: 60, ticks: [] };
+  // whole bitmap words, as a tracked band is: 256 ticks of spacing 60 each
+  const window = { lower: -512 * 60, upper: 511 * 60 };
+  // the same knowledge spelled as ticks: a known tick at each bound that moves no liquidity
+  const edges: TickLiquidity[] = [{ tick: window.lower, liquidityNet: 0n }, { tick: window.upper, liquidityNet: 0n }];
+
+  it("crosses empty space up to its bounds, step for step as with a known tick at each bound", () => {
+    // 10^17 stays in the first word; 10^18 crosses one word edge, 2·10^18 two
+    for (const zeroForOne of [true, false]) for (const amountIn of [10n ** 17n, 10n ** 18n, 2n * 10n ** 18n]) {
+      const windowed = walkExactInput({ ...pool, window, zeroForOne, amountIn });
+      const spelled = walkExactInput({ ...pool, ticks: edges, zeroForOne, amountIn });
+      expect(windowed.status).toBe("ok");
+      if (windowed.status !== "ok" || spelled.status !== "ok") throw new Error("expected ok");
+      expect([windowed.amountOut, windowed.sqrtPriceX96After, windowed.tickAfter]).toEqual([spelled.amountOut, spelled.sqrtPriceX96After, spelled.tickAfter]);
+    }
+  });
+
+  it("without one, the same pool has no quote at all", () => {
+    for (const zeroForOne of [true, false]) expect(walkExactInput({ ...pool, zeroForOne, amountIn: 10n ** 17n }).status).toBe("window-exhausted");
+  });
+
+  it("ends at its bounds: what lies beyond is unknown", () => {
+    for (const zeroForOne of [true, false]) expect(walkExactInput({ ...pool, window, zeroForOne, amountIn: 5n * 10n ** 18n }).status).toBe("window-exhausted");
+  });
+});

@@ -42,6 +42,12 @@ export interface V4WalkParams {
   zeroForOne: boolean;
   /** exact input amount, in raw base units — positive; the v4 negation is internal */
   amountIn: bigint;
+  /**
+   * The ticks the caller knows, both bounds inclusive: every initialized tick inside is in `ticks`,
+   * so the walk may cross empty space up to them. Without it, the outermost tick given ends what is
+   * known.
+   */
+  window?: { lower: number; upper: number };
 }
 
 /** A complete simulation: every wei of input was priced against known liquidity. */
@@ -132,11 +138,13 @@ export function walkExactInput(p: V4WalkParams): V4WalkResult {
   for (const t of p.ticks) net.set(t.tick, t.liquidityNet);
   const known = [...net.keys()];
 
-  const bound = known.length
-    ? zeroForOne
-      ? Math.min(...known)
-      : Math.max(...known)
-    : p.tick;
+  const bound = p.window
+    ? zeroForOne ? p.window.lower : p.window.upper
+    : known.length
+      ? zeroForOne
+        ? Math.min(...known)
+        : Math.max(...known)
+      : p.tick;
 
   let sqrtPriceX96 = p.sqrtPriceX96;
   let liquidity = p.liquidity;
@@ -160,6 +168,8 @@ export function walkExactInput(p: V4WalkParams): V4WalkResult {
     // the very edge of the price range the swap stops there, partially filled.
     if (stop.tick < MIN_TICK) stop.tick = MIN_TICK;
     else if (stop.tick > MAX_TICK) stop.tick = MAX_TICK;
+    // a step to a stop outside the window could pass an initialized tick the caller does not know
+    if (p.window && (zeroForOne ? stop.tick < p.window.lower : stop.tick > p.window.upper)) break;
     const limit = zeroForOne ? MIN_SQRT_RATIO + 1n : MAX_SQRT_RATIO - 1n;
     const tickPrice = getSqrtRatioAtTick(stop.tick);
     const target = zeroForOne ? (tickPrice < limit ? limit : tickPrice) : tickPrice > limit ? limit : tickPrice;

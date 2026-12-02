@@ -58,7 +58,16 @@ export function dropCheckpoints(cwd: string) {
 
 /** One runner process in `cwd`, killed if it outlives its own time budget; returns its newest report. */
 export async function runTracker(cwd: string, args: string[], killAfterMs: number) {
-  const child = Bun.spawn([process.execPath, "--no-env-file", join(root, "src/main.ts"), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  return await startTracker(cwd, args, killAfterMs).finished;
+}
+
+/** As `runTracker`, with the process at hand while it runs, to signal it; `env` is added to this process's own. */
+export function startTracker(cwd: string, args: string[], killAfterMs: number, env: Record<string, string> = {}) {
+  const child = Bun.spawn([process.execPath, "--no-env-file", join(root, "src/main.ts"), ...args], { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
+  return { child, finished: trackerFinished(cwd, child, killAfterMs) };
+}
+
+async function trackerFinished(cwd: string, child: Bun.Subprocess<"ignore", "pipe", "pipe">, killAfterMs: number) {
   const timer = setTimeout(() => child.kill("SIGKILL"), killAfterMs);
   try {
     const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);

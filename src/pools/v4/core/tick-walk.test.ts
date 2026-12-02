@@ -170,3 +170,23 @@ describe("walkExactInput (v4) — the pool's MIN_TICK/MAX_TICK clamp at the edge
     expect(walkExactInput({ ...params, amountIn: 10n ** 45n }).status).toBe("unfillable");
   });
 });
+
+describe("v4 walker — a window of known ticks", () => {
+  // a full-range position only, the window two bitmap words either side of the price
+  const pool = { sqrtPriceX96: getSqrtRatioAtTick(0), tick: 0, liquidity: 10n ** 18n, tickSpacing: 60, ticks: [] };
+  const window = { lower: -512 * 60, upper: 511 * 60 };
+
+  it("crosses empty space inside it exactly as the v3 walker does, and ends at its bounds", () => {
+    for (const zeroForOne of [true, false]) {
+      for (const amountIn of [10n ** 17n, 10n ** 18n, 2n * 10n ** 18n]) {
+        const v4 = walkExactInput({ ...pool, protocolFee: 0, lpFee: 3000, window, zeroForOne, amountIn });
+        const v3 = v3Walk({ ...pool, fee: 3000, window, zeroForOne, amountIn });
+        expect(v4.status).toBe("ok");
+        if (v4.status !== "ok" || v3.status !== "ok") throw new Error("expected ok");
+        expect([v4.amountOut, v4.sqrtPriceX96After]).toEqual([v3.amountOut, v3.sqrtPriceX96After]);
+      }
+      expect(walkExactInput({ ...pool, protocolFee: 0, lpFee: 3000, window, zeroForOne, amountIn: 5n * 10n ** 18n }).status).toBe("window-exhausted");
+      expect(walkExactInput({ ...pool, protocolFee: 0, lpFee: 3000, zeroForOne, amountIn: 10n ** 17n }).status).toBe("window-exhausted");
+    }
+  });
+});

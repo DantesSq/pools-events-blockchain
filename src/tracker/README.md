@@ -174,7 +174,8 @@ not tracked`), so the same command runs on every chain.
 v4: one stream per PoolManager of the chain, stepped after v2 on the same head update. It holds every registry pool without a hooks contract whose both tokens are whitelisted,
 each with a tick band around its price. It saves checkpoints on v2's schedule, so a start restores
 the newest canonical one and replays the logs after it; with none, it reads a snapshot of those
-pools at head. After that it costs one more log read per block, plus a re-read of a pool whose
+pools at head. A gap of up to 3,000 blocks (`V4_REPLAY_LIMIT_BLOCKS`, about 10 hours) is replayed,
+a longer one read again as a snapshot; v2 and v3 snapshot past `stateGapThresholdBlocks` (D47). After that it costs one more log read per block, plus a re-read of a pool whose
 price has left its band. The report lists its last step under `lastV4Steps` and its last saves
 under `finalV4Checkpoints`.
 
@@ -225,6 +226,16 @@ it; it imports nothing, so a consumer copies it.
 - A clean stop withdraws the heads; after a crash they expire in 60 s.
 - Metrics: streams `redis:<stream>` with `publish` (ms of one write) and `block-age` (from the block's
   own time to its write). The report lists epoch, failures and records under `published`.
+
+The reader, `src/redis/client/`, is what a consumer copies: it imports only relative paths and
+nothing of Bun, and takes Redis as one `send(command, args)` function (Bun's client here, ioredis in
+`dex-cex-arb`). `DexV3Replica` reads everything in the contract's order, then follows the changes
+stream one entry at a time; it reads everything again on a `reset`, a new epoch or a missing `seq`,
+and reads the heads again after each wait of at most `blockMs`. A stream is `usable` while its head
+stood at the last read, names the epoch and is younger than 60 s. `quoteExactInput(record, tokenIn,
+amountIn)` gives the pool's own answer to the wei, or `beyond-band` when the swap would leave the
+band: the v3 and v4 walks take the band as their `window`, so a pool whose liquidity has no
+initialized tick inside its band (a full-range position) is quoted too.
 
 Contract reads at a block go through `providers/multicall.ts`: one `eth_call` per page, sized by
 the endpoint's measured `maxMulticallCalls` (256 when unmeasured). A refused request is the
