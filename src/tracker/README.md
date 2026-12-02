@@ -55,7 +55,12 @@ it must not supply logs or advance processing on its own.
 - `runner/`: discovery cycles, head observations, request/time budgets and shutdown.
 
 The runner owns writes to `data/<CHAIN>.db`; `data/<CHAIN>.census.db` belongs to `census.ts`.
-Do not run `discover` against the registry while the runner is writing it.
+One process at a time writes `data/<CHAIN>.db`: the runner, `discover` and `reconcile-v2` each hold
+`data/<CHAIN>.db.lock` while they run (`db/writer-lock.ts`). One started meanwhile stops before any
+request: the runner and `discover` with exit code 2 and a report, `reconcile-v2` with exit code 1.
+A stopping runner deletes every checkpoint at or after its own block, so a second one would undo the
+first's. A paused process (Ctrl+Z) keeps the lock; the OS frees it when the process ends, `kill -9`
+included. Readers do not take it.
 
 ## Durable positions and recovery
 

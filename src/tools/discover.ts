@@ -3,6 +3,7 @@ import { getChainConfig } from "@/chains";
 import { UNIV2_FACTORY_ABI } from "@/pools/v2/protocols/univ2-abi";
 import { migrateWithConsent } from "@/tracker/db/migrate";
 import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
+import { WriterLock } from "@/tracker/db/writer-lock";
 import { getCoverage } from "@/tracker/db/repositories/coverage";
 import { getCursor } from "@/tracker/db/repositories/cursors";
 import { countDiscoveryDiscrepancies, countPools } from "@/tracker/db/repositories/pools";
@@ -105,6 +106,7 @@ async function main(args: string[]): Promise<number> {
   let failure: { message: string; kind?: string } | undefined;
   let status = "failed";
   let exitCode = 2;
+  let writerLock: WriterLock | undefined;
   let db: TrackerDb | undefined;
   let schemaReady = false;
 
@@ -158,6 +160,7 @@ async function main(args: string[]): Promise<number> {
   process.on("SIGINT", onInterrupt);
   process.on("SIGTERM", onTerminate);
   try {
+    writerLock = new WriterLock(dbPath);
     db = openTrackerDb(dbPath);
     migrateWithConsent(db, { allowed: allowMigrations });
     schemaReady = true;
@@ -238,6 +241,7 @@ async function main(args: string[]): Promise<number> {
       console.log(`[discovery] ${sent} requests; report: ${reportPath}`);
     } finally {
       db?.close();
+      writerLock?.release();
       process.off("SIGINT", onInterrupt);
       process.off("SIGTERM", onTerminate);
     }

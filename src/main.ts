@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { getChainConfig } from "@/chains";
 import { migrateWithConsent } from "@/tracker/db/migrate";
 import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
+import { WriterLock } from "@/tracker/db/writer-lock";
 import { DISCOVERY_BLOCKS_BY_HASH, HeadDiscovery, type HeadDiscoveryResult } from "@/tracker/discovery/head";
 import type { BlockRef } from "@/tracker/discovery/types";
 import { HeadTracker } from "@/tracker/logs/head-tracker";
@@ -42,6 +43,7 @@ export async function main(args: string[]): Promise<number> {
   const reporter = startMetricsReporter({ metrics, pool: runtime.pool });
   const startedAt = new Date().toISOString();
   const reportPath = `data/tracker.${config.chain}.${startedAt.replaceAll(":", "-")}.json`;
+  let writerLock: WriterLock | undefined;
   let db: TrackerDb | undefined;
   let whitelist: WhitelistManager | undefined;
   let tokens: TokenCatalog | undefined;
@@ -63,7 +65,9 @@ export async function main(args: string[]): Promise<number> {
   let finalV3Checkpoint: Readonly<BlockRef> | undefined;
   let failure: { message: string; kind?: string } | undefined;
   try {
-    db = openTrackerDb(`data/${config.chain}.db`);
+    const dbPath = `data/${config.chain}.db`;
+    writerLock = new WriterLock(dbPath);
+    db = openTrackerDb(dbPath);
     migrateWithConsent(db, { allowed: options.migrate });
     const logs = new JournalLogSource({ pool: runtime.pool, config, tracker, maxBlocksByHash: DISCOVERY_BLOCKS_BY_HASH });
     const discovery = new HeadDiscovery({ db, pool: runtime.pool, logs, config, tracker });
@@ -188,6 +192,7 @@ export async function main(args: string[]): Promise<number> {
     whitelist?.stop();
     reporter.flush(); reporter.stop(); runtime.close();
     db?.close();
+    writerLock?.release();
   }
   const budget = runtime.snapshot();
   await writeFile(reportPath, JSON.stringify({ stage: "4f", startedAt,

@@ -10,6 +10,7 @@ import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
 import { recordCoverage } from "../../db/repositories/coverage";
 import { listTokens } from "../../db/repositories/tokens";
+import { WriterLock } from "../../db/writer-lock";
 import { v4 } from "../../discovery/__tests__/creation-fixtures";
 import { discoveryStreamId } from "../../discovery/run/streams";
 import { discoveryDeployments } from "../../discovery/targets";
@@ -98,6 +99,19 @@ describe("discovery-only runner", () => {
     expect(statuses(t.report)).toEqual({ "v2:uniswap": ["waiting", 0], "v2:pancakeswap": ["waiting", 0],
       "v2:sushiswap": ["waiting", 0], "v3:uniswap": ["waiting", 0], "v4:uniswap": ["committed", 1] });
     expect(t.report.lastCycle.deployments.at(-1).range).toEqual({ from: v4.deployBlock.toString(), to: pin.toString() });
+  });
+  it("refuses to start while another process writes its database, and starts once that one is gone", async () => {
+    const cwd = seeded();
+    const other = new WriterLock(join(cwd, "data/ETH.db"));
+    try {
+      const t = await run(defaults, "success", cwd);
+      expect(t.code).toBe(2);
+      expect(t.report).toMatchObject({ status: "failed", cycles: 0 });
+      expect(t.report.failure.message).toStartWith("Another process is writing data/ETH.db");
+    } finally { other.release(); }
+    const after = await run(defaults, "success", cwd);
+    expect(after.code).toBe(0);
+    expect(after.report).toMatchObject({ status: "completed", cycles: 1 });
   });
   it("enforces request budgets", async () => {
     const t = await run(defaults.map((value) => value === "--max-requests=100" ? "--max-requests=5" : value));

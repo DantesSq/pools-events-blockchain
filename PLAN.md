@@ -625,7 +625,32 @@ covered to block 26,101,086; census 544,219 pools; three v2 checkpoints, newest 
     | manual + cex, 4+ venues | 601 | 1,205 | 2,371 | 26,799 |
   - Of the pools in the laptop's checkpoint at 26,430,334, 13,443 of 15,650 v4 and 1,146 of 1,739 v3
     hold no liquidity anywhere in their band.
-  - Not run live yet with `--cex-targets`.
+  - First run with `--cex-targets` (VPS, 2026-11-30 16:33 UTC, 1 h): 142 cycles, none failed, no reorg,
+    stopped by its time budget; final cursors 26,529,615. v4 48,412 pools, v3 5,973. Snapshots: v2
+    5.1 s, v4 563.8 s, v3 62.2 s; the catch-up after them took 43.5 s and no family snapshotted
+    again. 4,818 requests: mevblocker 3,076 (70 rate-limited, all during the snapshots; 4 timeouts),
+    drpc 1,742. Steady state 7.3 requests per block (7.2 in the 48-hour soak with 408 tokens), steps
+    6.2 s per cycle (v2 1.6, v4 3.3, v3 1.3; the soak's 3.9), discovery 2.2 s, cycles about 20 s apart.
+    CPU 35% of one core, snapshots included; peak memory 510 MB; 3.1 GB written to disk, not broken
+    down (a checkpoint every 25 blocks is the likely part).
+  - Second start, 20:30 UTC, 884 blocks later and so past every replay limit. It read the tokens:
+    3,823 of 3,827, in 11.4 s and at most 71 requests, 4 unreadable; no request failed as a whole. It
+    was paused (Ctrl+Z) during the v4 snapshot, so it wrote no report and its time budget never ended it;
+    it was found still paused 53 minutes later.
+  - Third start, 20:35 UTC, 15 minutes: 0 tokens read, the 4 unreadable asked again in 0.9 s; v2
+    replayed 26 blocks from its new checkpoint; the v4 snapshot took 797.5 s, 41% longer, with about
+    2,530 `eth_call`s (mevblocker 1,460, drpc 582, blastapi 495; 60 rate-limited, 28, none; 8 timeouts
+    on mevblocker): drpc's first rate limits, and the first calls blastapi answered. Its time budget
+    ended it inside the v3 snapshot, so it has no steady state. The whole start would have been about 75 blocks,
+    past the 64 after which v2 and v3 snapshot once more.
+  - Fourth start, 21:23 UTC, 30 minutes, 249 blocks after v4's and v2's checkpoints: v4 replayed
+    them in 49.4 s with 66 log pages (the last 64 blocks one page each, by hash) and about a dozen
+    header reads, against a snapshot's 2,500 requests and 9 to 13 minutes. v2 snapshotted (5.3 s),
+    and v3 too, 1,159 blocks behind (120.2 s). Then 60 steady cycles at 8.6 s of steps each (v2 2.0,
+    v4 3.7, v3 2.9) and about 27 s apart, slower than the first run's 6.2 s and 20 s; mevblocker timed
+    out 18 times (20 s each) against 4 in the whole first hour. Stopped by its time budget at
+    26,530,912, all three families there.
+  - The checkpoints of these pools have not been compared with the chain.
 
 Test state at this point (2026-11-30): full suite 1,306 pass, 0 fail, 50 live tests skipped
 (`bun --no-env-file test`); typecheck clean (`bunx tsc --noEmit -p .`).
@@ -642,10 +667,15 @@ v2 runs on the real databases (one bounded hour so far). What is left before it 
 - **`--binance-targets` when the list cannot be read at start**: it warns and goes on with the manual
   list; the long live test guards against it with a pair-count check. Left as it is for a test-only
   flag; `--cex-targets` stops instead (D45).
-- **First start with `--cex-targets` on the VPS**: database backup, `discover` catch-up (off since
-  2026-11-21), then one bounded run to measure snapshots, requests, memory and checkpoints at about
-  three times the pools. By straight-line estimate the v4 snapshot takes 9 minutes and the whole
-  first cycle about 55 blocks, near the 64-block gap after which v2 and v3 snapshot again.
+- **One runner per database**: done (2026-12-02). A stopping runner saves its own cursor, and saving
+  deletes every checkpoint at or after that block, so an older runner that stops late deleted the
+  newer one's (met on 2026-11-30, Part 1, no checkpoint lost). The runner, `discover` and
+  `reconcile-v2` now hold `data/<CHAIN>.db.lock` (`db/writer-lock.ts`: an uncommitted exclusive
+  SQLite transaction, freed by the OS when the process ends, kept by a paused one); a second writer
+  stops before any request. Not in `openTrackerDb`, since tests open two writers on one file on
+  purpose.
+- **What a restart costs with the CEX list** (Part 1): more than an hour off means a v4 snapshot of 9
+  to 13 minutes. Its pages are read one after another. See the v4 replay limit under Open in Part 3.
 - **`soak-conformance.live.test.ts` after a `--cex-targets` run**: it builds its whitelist with
   Binance enabled, so it needs the run's source, and its 1,500-request budget covers about a third
   of those pools.
@@ -709,8 +739,8 @@ plane's (`dex:v2:*`, read by `dex-cex-arb/src/dex-redis`); neither is written to
 
 Steps, one approval each:
 1. Token decimals and symbols, read from the chain into the `tokens` table (`src/tracker/tokens/`):
-   done offline (2026-11-30), not yet run live. The VPS run gives the request count, how many tokens
-   are unreadable, and whether a contract that burns its gas fails a request as assumed.
+   done, and run on the VPS with the CEX list (2026-11-30, Part 1): 4 of 3,827 tokens unreadable, and
+   no contract that burns its gas failed a request.
 2. Contract and publisher (`src/redis/`, `--publish`), with offline tests and a real Redis on the
    laptop: done (2026-11-30). Besides the design above: an epoch is one connection, and starting one
    clears what was there; entries carry a `seq`, so a reader sees a trimmed one is missing; a second
@@ -724,9 +754,8 @@ Steps, one approval each:
 4. A VPS run that measures block-to-Redis time, and the longest gap between two writes of a stream's
    head: with a cycle of about 21 s and some much longer, the 60 s expiry may be too short. The port is
    checked free first.
-5. Latency: a provisional estimate from the first `--cex-targets` run's metrics (its report is not in
-   yet) is 14–19 s on average and about
-   29 s at worst, most of it the 12 s wait between cycles and the families' steps one after another.
+5. Latency: estimated from the first `--cex-targets` run's metrics, to be replaced by step 4's
+   measurement: 14–19 s on average and about 29 s at worst, most of it the 12 s wait between cycles and the families' steps one after another.
    The budget stop goes here too, as every restart makes consumers read everything again.
 
 ### Phase 6 — v4 workflow, then v3
@@ -839,7 +868,10 @@ P1–P3 wait with the connectors (D33).
 - Trust/simulation check for connectors (fee-on-transfer, honeypot); until then every connector stays `unverified`.
 - v4 gap replay limit: kept at 300 blocks (D40). For the Binance list a snapshot is 441 requests,
   so a replay would stay cheaper up to about 4,000 blocks; it only matters after more than an
-  hour of downtime, and both ways give the same state.
+  hour of downtime, and both ways give the same state. With the CEX list a snapshot is about 2,500
+  requests and 9 to 13 minutes, and a replay of 249 blocks took 49 s and about 80 requests
+  (2026-11-30, Part 1), so the limit matters more. A replay of a few thousand blocks has not been
+  measured: the extra blocks are read as range pages, not one page per block.
 - Which endpoints other chains use for head triggers (WSS/flashblocks) — after ETH.
 
 ---

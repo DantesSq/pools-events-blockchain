@@ -3,8 +3,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
 /**
- * Opens one chain's tracker database. ONE FILE PER CHAIN, one tracker process per chain, therefore
- * exactly one writer per file — which is the whole reason SQLite is enough here.
+ * Opens one chain's tracker database. ONE FILE PER CHAIN, and one process writing it, held to that
+ * by `WriterLock` — which is the whole reason SQLite is enough here.
  *
  * Everything that knows this is SQLite lives under `tracker/db/`. Callers get a handle and pass it
  * to repository functions; they never write SQL, so a later move to Postgres touches this folder

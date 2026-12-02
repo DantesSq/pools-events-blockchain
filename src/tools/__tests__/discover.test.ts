@@ -6,6 +6,7 @@ import { migrate } from "@/tracker/db/migrate";
 import { openTrackerDb } from "@/tracker/db/open";
 import { recordCoverage } from "@/tracker/db/repositories/coverage";
 import { upsertPools } from "@/tracker/db/repositories/pools";
+import { WriterLock } from "@/tracker/db/writer-lock";
 import { address, initializeLog, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
 import { decodeCreationLog } from "@/tracker/discovery/creation-logs";
 import { discoveryStreamId } from "@/tracker/discovery/run";
@@ -126,6 +127,16 @@ describe("discovery CLI log execution", () => {
       if (kind === "stuck-stream") expect(t.stderr).toContain("ALERT");
     });
   }
+  it("refuses to run while another process writes the database, before any request", async () => {
+    const cwd = directory();
+    const other = new WriterLock(join(cwd, "data/ETH.db"));
+    try {
+      const t = await run(defaults, "success", cwd);
+      expect(t.code).toBe(2); expect(t.audit).toEqual([]);
+      expect(t.report).toMatchObject({ status: "failed", sent: 0, registryCount: null });
+      expect(t.report.failure.message).toStartWith("Another process is writing data/ETH.db");
+    } finally { other.release(); }
+  });
   it("keeps a rejected page uncovered and saves the rejection count", async () => {
     const t = await run(defaults, "invalid-log");
     expect(t.code).toBe(2);
