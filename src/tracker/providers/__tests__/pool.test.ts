@@ -16,11 +16,14 @@ const rpc = (
 
 type Answer = unknown | Error;
 
+/** An answer that never comes, as from mevblocker's timeouts on 2026-12-03 */
+const HANG = Symbol("hang");
+
 /**
  * Fake viem clients, one per URL. Each action sends ONE request through the pool's instrument —
  * exactly where the real transport calls it — and answers from a script (the last answer repeats).
  */
-function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>) {
+function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options: { stateTimeoutMs?: number } = {}) {
   const calls: { url: string; method: string }[] = [];
   const sleeps: number[] = [];
   const warnings: string[] = [];
@@ -33,6 +36,7 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>) {
         const script = scripts[url] ?? [];
         const answer = script.length > 1 ? script.shift() : script[0];
         if (answer instanceof Error) throw answer;
+        if (answer === HANG) return new Promise(() => {});
         return answer;
       });
     return {
@@ -50,6 +54,7 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>) {
     failuresBeforeCooldown: 3,
     cooldownBaseMs: 5_000,
     cooldownMaxMs: 20_000,
+    stateTimeoutMs: options.stateTimeoutMs,
     now: () => clock,
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -60,7 +65,8 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>) {
 
   const head = () => pool.use({ role: "head" }, (client) => client.getBlockNumber());
   const logs = () => pool.use({ role: "logs" }, (client) => client.getLogs());
-  return { pool, head, logs, calls, sleeps, warnings, advance: (ms: number) => (clock += ms), urls: () => calls.map((c) => c.url) };
+  const state = () => pool.use({ role: "state" }, (client) => client.readContract({} as never));
+  return { pool, head, logs, state, calls, sleeps, warnings, advance: (ms: number) => (clock += ms), urls: () => calls.map((c) => c.url) };
 }
 
 const down = (message = "fetch failed") => new RpcError(message, { method: "eth_blockNumber" });
@@ -285,6 +291,48 @@ describe("cooldowns", () => {
     const t = harness([rpc("a", ["head"])], { a: [down(), down(), down(), 16n] });
     for (let i = 0; i < 3; i++) await t.head().catch(() => {});
     expect(await t.head()).toBe(16n);
+  });
+});
+
+describe("state reads", () => {
+  it("cut a request that does not answer at the state timeout and read the page from the next endpoint", async () => {
+    const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [HANG], b: [7n] }, { stateTimeoutMs: 20 });
+    expect(await t.state()).toBe(7n);
+    expect(t.urls()).toEqual(["a", "b"]);
+    expect(t.pool.stats()[0]!.errorsByKind).toEqual({ timeout: 1 });
+  });
+
+  it("leave other roles to the transport's own timeout", async () => {
+    const t = harness([rpc("a", ["logs"])], { a: [HANG] }, { stateTimeoutMs: 20 });
+    const outcome = await Promise.race([t.logs().then(() => "answered", () => "failed"), Bun.sleep(100).then(() => "waiting")]);
+    expect(outcome).toBe("waiting");
+  });
+
+  it("go first to the endpoint with the fewest failures in the last 10 minutes, though none was cooled down", async () => {
+    const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [down(), 1n], b: [2n] });
+    expect(await t.state()).toBe(2n);
+    expect(await t.state()).toBe(2n);
+    expect(t.urls()).toEqual(["a", "b", "b"]);
+    expect(t.pool.stats()[0]!.coolingDownUntil).toBeNull();
+
+    t.advance(10 * 60_000);
+    expect(await t.state()).toBe(1n);
+    expect(t.urls().at(-1)).toBe("a");
+  });
+
+  it("do not reorder log requests, whose page size depends on the endpoint", async () => {
+    const t = harness([rpc("a", ["state", "logs"]), rpc("b", ["state", "logs"])], { a: [down(), 5n], b: [2n] });
+    await t.state();
+    expect(await t.logs() as unknown).toBe(5n);
+    expect(t.urls()).toEqual(["a", "b", "a"]);
+  });
+
+  it("count only unhealthy failures against an endpoint", async () => {
+    const revert = new RpcError("execution reverted", { method: "eth_call", code: 3 });
+    const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [revert, 1n], b: [2n] });
+    await t.state().catch(() => {});
+    expect(await t.state()).toBe(1n);
+    expect(t.urls()).toEqual(["a", "a"]);
   });
 });
 

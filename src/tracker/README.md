@@ -240,7 +240,10 @@ initialized tick inside its band (a full-range position) is quoted too.
 Contract reads at a block go through `providers/multicall.ts`: one `eth_call` per page, sized by
 the endpoint's measured `maxMulticallCalls` (256 when unmeasured). A refused request is the
 endpoint's failure and the page is read from another endpoint; only a call the contract itself
-fails is reported as a failed pool.
+fails is reported as a failed pool. A state read is given up after 5 s, not the transport's 20 s
+(no slower page ever answered when measured), and state reads go first to the endpoint with the
+fewest failures in the last 10 minutes, so one that often fails, but never three times in a row,
+stops being asked first without being cooled down (D48). Logs keep the config's order.
 
 Each runner cycle takes one head observation and hands it to discovery, when the head moved, and,
 unless `--discovery-only`, to the state workflows. The cycle's reads are the head (the block and its

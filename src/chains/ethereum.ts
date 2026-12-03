@@ -82,7 +82,8 @@ export const ETHEREUM: ChainConfig = {
     },
     {
       url: "https://1rpc.io/eth",
-      roles: ["head", "state"],
+      // not "state": on 2026-12-03 its 256-call pages took 7 s at the median and 45% failed
+      roles: ["head"],
       measured: {
         probedAt: "2026-09-20",
         supportsBatch: true,

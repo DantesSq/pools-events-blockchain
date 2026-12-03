@@ -676,6 +676,36 @@ v2 runs on the real databases (one bounded hour so far). What is left before it 
   purpose.
 - **What a restart costs with the CEX list** (Part 1): more than 10 hours off (D47; was one hour)
   means a v4 snapshot of 9 to 13 minutes. Its pages are read one after another.
+- **What an endpoint's timeouts cost** (next, 2026-12-03): a timeout waits 20 s before the page goes
+  to the next endpoint, pages are read one after another, and an endpoint is cooled down only after
+  three failures in a row (`providers/pool.ts`). mevblocker timing out about 1 request in 15 never
+  gets there. On 2026-12-02 a `--cex-targets` start on the VPS (2026-11-30: v4 snapshot 564 s, 4
+  timeouts) did not finish its first cycle in 25 minutes: v2 snapshot 66 s, v4 snapshot unfinished
+  after 832 `eth_call`, 59 mevblocker timeouts, about 20 minutes of waiting. Phase 5 step 3b saw the
+  same in steady state: 47 timeouts, cycles of 58 s on average. To do: measure `eth_call` page times
+  per endpoint on the VPS (B1, `providers/__tests__/eth-call-latency.live.test.ts`: the v4 snapshot's
+  pages at 256, 1,000 and 2,000 calls, every state endpoint in turn, a 60 s timeout), then set the
+  timeout from them and cool down an endpoint that is often slow (B2).
+  - B1 measured (VPS, 2026-12-03, `data/eth-call-latency.ETH.2026-12-03T13-55-58.709Z.json`, 40 pages
+    per endpoint and size). Answered pages, p50 / p99 / max in ms, and pages not answered:
+
+    | Endpoint | 256 calls | 1,000 calls | 2,000 calls | Not answered (256 / 1,000 / 2,000) |
+    |---|---|---|---|---|
+    | mevblocker | 127 / 910 / 910 | 372 / 15,901 / 15,901 | 741 / 6,888 / 6,888 | 6 / 3 / 2 (half timeouts) |
+    | drpc | 120 / 270 / 270 | 372 / 659 / 659 | 729 / 1,212 / 1,212 | 5 / 9 / 6 (all 429) |
+    | blastapi | 276 / 346 / 346 | 898 / 996 / 996 | 1,816 / 1,952 / 1,952 | 0 / 1 / 1 |
+    | 1rpc | 7,061 / 25,170 / 25,170 | 17,100 / 38,625 / 38,625 | 23,035 / 50,504 / 50,504 | 18 / 13 / 14 |
+
+    - No mevblocker timeout answered within 60 s: a longer wait buys nothing.
+    - With a 20 s timeout, mevblocker's 256-call page costs about 1.6 s on average. That matches the
+      1.6 s per request of the 2026-12-03 soak check.
+    - Time grows with the calls in a page on every endpoint, so bigger pages save little.
+    - blastapi is the slowest of the three that work but never times out. It is third in the list, so
+      it is asked only after both others fail.
+    - 1rpc is unusable for state.
+  - B2 done (D48): state reads give up after 5 s and go to the endpoint with the fewest recent
+    failures first, and 1rpc no longer serves state. To check live: a `--cex-targets` start on the
+    VPS, whose v4 snapshot should be back near 10 minutes and its cycles near 6 to 9 s.
 - **Re-probe the ETH endpoints**, from the VPS (a separate ask: its output replaces the measured
   values in `ethereum.ts`): blastapi, publicnode and 1rpc were unusable for the probe on 2026-09-30;
   in `log-discovery.live` on 2026-10-02 drpc failed all 9 log pages over old blocks (it served
@@ -871,6 +901,7 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D45 | Production targets come from the CEX project's Redis (`--cex-targets`): every token any of its exchanges lists with a contract on the chain, with no minimum number of venues (a token on one exchange still matters for CEX-DEX use; 2+ venues would drop 63% of them), whatever its deposits' state. Polled every 10 minutes, read-only. A bad address is skipped, not fatal; closed venues are excluded by name because their keys never go; a stale row only means an extra token tracked. If the first read does not apply, stored CEX tokens are used, and with none stored the runner stops. Binance's list stays for local test runs, not together with it. Leaving out pools with no liquidity was not taken now: it needs a way to see liquidity arrive | `src/sources/cex/`, `src/tracker/runner/whitelist.ts`, `src/tracker/runner/args.ts` |
 | D46 | Redis output: a new contract, `dex:v3:*`, in its own Redis, not the old plane's `dex:v2:*`. There a pool is fresh only if rewritten within 60 s, which would mean rewriting every pool (about 58,000 with the CEX targets) every 40 s though almost none changed; here freshness belongs to the state stream. `dex-cex-arb` therefore needs a new reader. Only pools that can be priced are published; the empty ones stay tracked. Published per family step, by comparing states with what was last published | Phase 5, Part 2 |
 | D47 | Gap limits after measuring long replays (2026-12-02, `state/__tests__/gap-replay.live.test.ts`, from the laptop, `data/gap-replay.ETH.2026-12-02T14-02-09.190Z.json`). v4 replays up to 3,000 blocks (about 10 h; was 300, D40): 3,001 blocks took 103 s and about 105 requests against a CEX-list snapshot of about 13 minutes and 2,500. A replay costs about the same at any length, since the last 64 blocks are one page each and the older ones a few range pages; endpoint timeouts dominate (the laptop took 87 s for 256 blocks, the VPS 49 s for 249). 10,000 v4 blocks failed on every logs endpoint, so the limit stays at what worked. v3 keeps a snapshot past 64 blocks: 1,015 blocks took 171 s (21,563 logs, the whole chain's v3 logs) against a 62–120 s snapshot, and 3,000 failed like v4's 10,000. v2 unchanged (a 5 s snapshot). A replay that fails is tried again every cycle and never falls back to a snapshot, but its read pages stay applied | `src/tracker/v4/state/poller.ts` |
+| D48 | State reads after measuring each endpoint's `eth_call` pages (B1, 2026-12-03, VPS): a state request is given up after 5 s (the transport keeps 20 s for logs and head, not measured); healthy endpoints are asked for state fewest unhealthy failures in the last 10 minutes first, config order breaking ties, counted by time because a sidelined endpoint gets no requests that would push its failures out; logs keep config order, as their page size depends on the endpoint. 1rpc loses the `state` role. Page size stays 256: time grows with the calls on every endpoint. Cooldown rules unchanged | `src/tracker/providers/pool.ts`, `src/chains/ethereum.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).

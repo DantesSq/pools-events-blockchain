@@ -63,6 +63,11 @@ export interface RpcPoolOptions {
   failuresBeforeCooldown?: number;
   cooldownBaseMs?: number;
   cooldownMaxMs?: number;
+  /**
+   * State reads give up sooner than the transport's 20 s: on 2026-12-03 no state page that took
+   * longer ever answered (mevblocker's waited 60 s), while every answered 256-call page took under 1 s.
+   */
+  stateTimeoutMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
   log?: Pick<Console, "warn">;
@@ -72,6 +77,11 @@ export interface RpcPoolOptions {
 const prepaidSlots = new AsyncLocalStorage<{ remaining: number }>();
 
 const UNHEALTHY_KINDS: readonly RpcErrorKind[] = ["transient", "timeout", "behind-head", "rate-limited", "invalid-response"];
+
+/** By time, not by request count: an endpoint sidelined by its failures gets no requests that would push them out. */
+const RECENT_STATE_FAILURES_MS = 10 * 60_000;
+
+type Attempt = { transportErrors: Set<RpcError>; successfulRequests: number; role: RpcRole; timeoutMs?: number };
 
 interface EndpointState {
   rpc: RpcEndpoint;
@@ -83,6 +93,8 @@ interface EndpointState {
   requests: number;
   requestsByMethod: Record<string, number>;
   errorsByKind: Partial<Record<RpcErrorKind, number>>;
+  /** when its state requests failed unhealthily, oldest first */
+  stateFailedAt: number[];
 }
 
 export function createRpcPool(options: RpcPoolOptions): RpcPool {
@@ -93,12 +105,13 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
     failuresBeforeCooldown = 3,
     cooldownBaseMs = 5_000,
     cooldownMaxMs = 300_000,
+    stateTimeoutMs = 5_000,
     now = Date.now,
     sleep,
     log = console,
   } = options;
 
-  const attempts = new AsyncLocalStorage<{ transportErrors: Set<RpcError>; successfulRequests: number }>();
+  const attempts = new AsyncLocalStorage<Attempt>();
 
   function recordFailure(state: EndpointState, error: RpcError): void {
     state.errorsByKind[error.kind] = (state.errorsByKind[error.kind] ?? 0) + 1;
@@ -131,6 +144,7 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
       requests: 0,
       requestsByMethod: {},
       errorsByKind: {},
+      stateFailedAt: [] as number[],
     } as EndpointState;
 
     const instrument: RequestInstrument = async (method, send) => {
@@ -141,12 +155,13 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
       state.requestsByMethod[method] = (state.requestsByMethod[method] ?? 0) + 1;
       const attempt = attempts.getStore();
       try {
-        const result = await send();
+        const result = await (attempt?.timeoutMs === undefined ? send() : withDeadline(send(), attempt.timeoutMs, method));
         if (attempt) attempt.successfulRequests += 1;
         return result;
       } catch (error) {
         const rpcError = toRpcError(error, method);
         recordFailure(state, rpcError);
+        if (attempt?.role === "state" && UNHEALTHY_KINDS.includes(rpcError.kind)) state.stateFailedAt.push(now());
         attempt?.transportErrors.add(rpcError);
         throw rpcError;
       }
@@ -155,7 +170,13 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
     return state;
   });
 
-  /** Healthy endpoints in config order; cooling ones last, soonest-to-recover first — a last resort beats giving up. */
+  /**
+   * Healthy endpoints in config order; cooling ones last, soonest-to-recover first — a last resort
+   * beats giving up. For state reads the healthy ones go fewest failures in the last 10 minutes
+   * first: every endpoint reads the same page, and one that fails 1 page in 7 without three in a row
+   * is never cooled down (mevblocker on 2026-12-03). Logs keep config order, as a log page's size
+   * depends on the endpoint.
+   */
   function candidates(selector: EndpointSelector): EndpointState[] {
     const eligible = states.filter(
       ({ rpc }) =>
@@ -165,6 +186,7 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
         (!selector.accepts || selector.accepts(rpc.measured))
     );
     const healthy = eligible.filter((state) => state.coolingDownUntil <= now());
+    if (selector.role === "state") healthy.sort((a, b) => recentStateFailures(a, now()) - recentStateFailures(b, now()));
     const cooling = eligible
       .filter((state) => state.coolingDownUntil > now())
       .sort((a, b) => a.coolingDownUntil - b.coolingDownUntil);
@@ -185,7 +207,10 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
     for (const state of eligible) {
       if (visited.has(state.rpc.url)) continue;
       visited.add(state.rpc.url);
-      const attempt = { transportErrors: new Set<RpcError>(), successfulRequests: 0 };
+      const attempt: Attempt = {
+        transportErrors: new Set<RpcError>(), successfulRequests: 0, role: selector.role,
+        timeoutMs: selector.role === "state" ? stateTimeoutMs : undefined,
+      };
       let result: T;
       try {
         result = await attempts.run(attempt, () => work(state.client, {
@@ -249,4 +274,22 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
         coolingDownUntil: state.coolingDownUntil > now() ? state.coolingDownUntil : null,
       })),
   };
+}
+
+function recentStateFailures(state: EndpointState, at: number): number {
+  while (state.stateFailedAt.length > 0 && state.stateFailedAt[0]! <= at - RECENT_STATE_FAILURES_MS) state.stateFailedAt.shift();
+  return state.stateFailedAt.length;
+}
+
+/**
+ * The request is abandoned, not cancelled: viem's own timeout still ends it, and its late failure
+ * is dropped here so it is not counted twice.
+ */
+function withDeadline<T>(request: Promise<T>, timeoutMs: number, method: string): Promise<T> {
+  request.catch(() => {});
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new RpcError(`RPC request timed out after ${timeoutMs} ms`, { method, knownKind: "timeout" })), timeoutMs);
+  });
+  return Promise.race([request, deadline]).finally(() => clearTimeout(timer));
 }
