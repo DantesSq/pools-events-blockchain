@@ -28,7 +28,7 @@ live("soak conformance — live", () => {
     // a timed-out test never reaches `finally`, so the report is also saved as it goes
     const progress = setInterval(saveProgress, 60_000, path, report, startedAt);
     try {
-      const checked = await compareNewestCheckpoints(cwd, { maxRequests, targetSources, report });
+      const checked = await compareNewestCheckpoints(cwd, { maxRequests, targetSources, report }).catch((error: unknown) => shortFailure(error, report));
       const { v2, v4, v3 } = checked;
       console.log(`[soak conformance] v2: ${v2.pairs} pairs at ${v2.cursor.number}, ${v2.changedByLogs} changed since ${v2.snapshotBlock}, ${v2.mismatches.length} mismatches. ` +
         `v4: ${v4.comparedPools} pools at ${v4.cursor.number}, ${v4.changedByLogs} changed since ${v4.snapshotBlock}, ${v4.mismatches.length} mismatches, ${v4.unread.length} unread. ` +
@@ -45,6 +45,16 @@ live("soak conformance — live", () => {
 
 function saveReport(path: string, report: Record<string, unknown>) {
   writeFileSync(path, JSON.stringify(report, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
+}
+
+/**
+ * Without its `cause`: bun prints the whole chain, and viem's error holds the request body, about
+ * 90,000 characters for one 256-call page. The message names every endpoint tried and the last failure.
+ */
+function shortFailure(error: unknown, report: Record<string, unknown>): never {
+  const message = error instanceof Error ? error.message : String(error);
+  report.failure = message;
+  throw new Error(message);
 }
 
 function saveProgress(path: string, report: Record<string, unknown>, startedAt: number) {

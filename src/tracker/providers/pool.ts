@@ -16,6 +16,8 @@ import { createRateLimiter, type RateLimiter } from "./rate-limiter";
  * for adaptation. `execution`, `stuck-stream` and `invalid-request` also return directly;
  * `head-moved` aborts the current update for a later poll. A journal mismatch tries another
  * endpoint, then requires a fresh head poll even if that endpoint's answer passes validation.
+ * A request that every endpoint failed by an outage (timeout, 429, transient) tries them all once
+ * more after a pause.
  *
  * Cooldowns punish unreliability only. `no-archive` and `unsupported` are capability mismatches:
  * the endpoint is skipped for that request and its health is untouched. A journal mismatch
@@ -68,6 +70,13 @@ export interface RpcPoolOptions {
    * longer ever answered (mevblocker's waited 60 s), while every answered 256-call page took under 1 s.
    */
   stateTimeoutMs?: number;
+  /**
+   * A request that failed on every endpoint, one of them by a timeout, 429 or transient error, waits
+   * for the first cooldown to end (`cooldownBaseMs` if none is cooling), at most this long, and tries
+   * them all once more: on 2026-12-03 one page failing on all three state endpoints at once ended a
+   * 15-minute v4 read. 0 does not try again.
+   */
+  retryWaitMaxMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
   log?: Pick<Console, "warn">;
@@ -77,6 +86,12 @@ export interface RpcPoolOptions {
 const prepaidSlots = new AsyncLocalStorage<{ remaining: number }>();
 
 const UNHEALTHY_KINDS: readonly RpcErrorKind[] = ["transient", "timeout", "behind-head", "rate-limited", "invalid-response"];
+
+/**
+ * An outage passes; every endpoint lacking a block or refusing a page is an answer (an orphaned
+ * hash, a block not yet propagated), which a later head poll settles, not a wait.
+ */
+const RETRY_KINDS: readonly RpcErrorKind[] = ["transient", "timeout", "rate-limited"];
 
 /** By time, not by request count: an endpoint sidelined by its failures gets no requests that would push them out. */
 const RECENT_STATE_FAILURES_MS = 10 * 60_000;
@@ -106,12 +121,14 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
     cooldownBaseMs = 5_000,
     cooldownMaxMs = 300_000,
     stateTimeoutMs = 5_000,
+    retryWaitMaxMs = 30_000,
     now = Date.now,
-    sleep,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     log = console,
   } = options;
 
   const attempts = new AsyncLocalStorage<Attempt>();
+  let stateTurn = 0;
 
   function recordFailure(state: EndpointState, error: RpcError): void {
     state.errorsByKind[error.kind] = (state.errorsByKind[error.kind] ?? 0) + 1;
@@ -172,10 +189,8 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
 
   /**
    * Healthy endpoints in config order; cooling ones last, soonest-to-recover first — a last resort
-   * beats giving up. For state reads the healthy ones go fewest failures in the last 10 minutes
-   * first: every endpoint reads the same page, and one that fails 1 page in 7 without three in a row
-   * is never cooled down (mevblocker on 2026-12-03). Logs keep config order, as a log page's size
-   * depends on the endpoint.
+   * beats giving up. State reads are ordered by `stateOrder`. Logs keep config order, as a log
+   * page's size depends on the endpoint.
    */
   function candidates(selector: EndpointSelector): EndpointState[] {
     const eligible = states.filter(
@@ -186,11 +201,10 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
         (!selector.accepts || selector.accepts(rpc.measured))
     );
     const healthy = eligible.filter((state) => state.coolingDownUntil <= now());
-    if (selector.role === "state") healthy.sort((a, b) => recentStateFailures(a, now()) - recentStateFailures(b, now()));
     const cooling = eligible
       .filter((state) => state.coolingDownUntil > now())
       .sort((a, b) => a.coolingDownUntil - b.coolingDownUntil);
-    return [...healthy, ...cooling];
+    return [...(selector.role === "state" ? stateOrder(healthy, stateTurn++, now()) : healthy), ...cooling];
   }
 
   async function use<T>(
@@ -198,53 +212,61 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
     work: (client: EndpointClient, endpoint: EndpointInfo) => Promise<T>
   ): Promise<T> {
     const tried: string[] = [];
-    const visited = new Set<string>();
     let lastError: RpcError | undefined;
     let journalMismatch: RpcError | undefined;
+    const need = `${selector.role}${selector.needsArchive ? "+archive" : ""}`;
 
-    const eligible = candidates(selector);
-    const eligibleEndpointCount = new Set(eligible.map((state) => state.rpc.url)).size;
-    for (const state of eligible) {
-      if (visited.has(state.rpc.url)) continue;
-      visited.add(state.rpc.url);
-      const attempt: Attempt = {
-        transportErrors: new Set<RpcError>(), successfulRequests: 0, role: selector.role,
-        timeoutMs: selector.role === "state" ? stateTimeoutMs : undefined,
-      };
-      let result: T;
-      try {
-        result = await attempts.run(attempt, () => work(state.client, {
-          url: state.rpc.url,
-          measured: state.rpc.measured,
-          eligibleEndpointCount,
-          together: async (requestCount, issue) => {
-            for (let i = 0; i < requestCount; i++) await state.limiter.acquire();
-            return prepaidSlots.run({ remaining: requestCount }, issue);
-          },
-        }));
-      } catch (error) {
-        const rpcError = toRpcError(error);
-        // viem can wrap transport errors; toRpcError recovers the same classified instance.
-        if (!attempt.transportErrors.has(rpcError) && rpcError.kind !== "head-moved" && rpcError.kind !== "invalid-request") {
-          recordFailure(state, rpcError);
+    for (let round = 1; ; round++) {
+      const visited = new Set<string>();
+      let outage = false;
+      const eligible = candidates(selector);
+      const eligibleEndpointCount = new Set(eligible.map((state) => state.rpc.url)).size;
+      for (const state of eligible) {
+        if (visited.has(state.rpc.url)) continue;
+        visited.add(state.rpc.url);
+        const attempt: Attempt = {
+          transportErrors: new Set<RpcError>(), successfulRequests: 0, role: selector.role,
+          timeoutMs: selector.role === "state" ? stateTimeoutMs : undefined,
+        };
+        let result: T;
+        try {
+          result = await attempts.run(attempt, () => work(state.client, {
+            url: state.rpc.url,
+            measured: state.rpc.measured,
+            eligibleEndpointCount,
+            together: async (requestCount, issue) => {
+              for (let i = 0; i < requestCount; i++) await state.limiter.acquire();
+              return prepaidSlots.run({ remaining: requestCount }, issue);
+            },
+          }));
+        } catch (error) {
+          const rpcError = toRpcError(error);
+          // viem can wrap transport errors; toRpcError recovers the same classified instance.
+          if (!attempt.transportErrors.has(rpcError) && rpcError.kind !== "head-moved" && rpcError.kind !== "invalid-request") {
+            recordFailure(state, rpcError);
+          }
+          if (CALLER_HANDLED_KINDS.includes(rpcError.kind)) throw rpcError;
+          if (rpcError.kind === "journal-mismatch") journalMismatch ??= rpcError;
+          if (RETRY_KINDS.includes(rpcError.kind)) outage = true;
+          lastError = rpcError;
+          tried.push(`${state.rpc.url} (${rpcError.kind})`);
+          continue;
         }
-        if (CALLER_HANDLED_KINDS.includes(rpcError.kind)) throw rpcError;
-        if (rpcError.kind === "journal-mismatch") journalMismatch ??= rpcError;
-        lastError = rpcError;
-        tried.push(`${state.rpc.url} (${rpcError.kind})`);
-        continue;
+        // A successful batch member is insufficient: the complete callback must accept the answer.
+        if (attempt.successfulRequests > 0) {
+          state.consecutiveFailures = 0;
+          state.consecutiveCooldowns = 0;
+        }
+        if (journalMismatch) throw headPollRequired(journalMismatch);
+        return result;
       }
-      // A successful batch member is insufficient: the complete callback must accept the answer.
-      if (attempt.successfulRequests > 0) {
-        state.consecutiveFailures = 0;
-        state.consecutiveCooldowns = 0;
-      }
-      if (journalMismatch) throw headPollRequired(journalMismatch);
-      return result;
+      if (journalMismatch || !outage || round > 1 || retryWaitMaxMs <= 0) break;
+      const waitMs = retryWaitMs(eligible, now(), cooldownBaseMs, retryWaitMaxMs);
+      log.warn(`[rpc] ${config.chain}: every ${need} endpoint failed; trying them again in ${waitMs}ms`);
+      await sleep(waitMs);
     }
 
     if (journalMismatch) throw headPollRequired(journalMismatch);
-    const need = `${selector.role}${selector.needsArchive ? "+archive" : ""}`;
     if (!lastError) throw new Error(`${config.chain}: no endpoint configured for ${need}`);
     throw new RpcError(`${config.chain}: every ${need} endpoint failed — ${tried.join(", ")}. Last: ${lastError.message}`, {
       method: "pool",
@@ -274,6 +296,27 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
         coolingDownUntil: state.coolingDownUntil > now() ? state.coolingDownUntil : null,
       })),
   };
+}
+
+/**
+ * State reads: endpoints with no recent failure take turns, as one taking every page meets its
+ * per-second cap (blastapi's 429 of 2026-12-03 counts compute units). Those with failures follow,
+ * fewest first: every endpoint reads the same page, and one that fails 1 page in 7 without three in
+ * a row is never cooled down (mevblocker on 2026-12-03).
+ */
+function stateOrder(healthy: readonly EndpointState[], turn: number, at: number): EndpointState[] {
+  const clean = healthy.filter((state) => recentStateFailures(state, at) === 0);
+  const failing = healthy
+    .filter((state) => recentStateFailures(state, at) > 0)
+    .sort((a, b) => recentStateFailures(a, at) - recentStateFailures(b, at));
+  const first = clean.length === 0 ? 0 : turn % clean.length;
+  return [...clean.slice(first), ...clean.slice(0, first), ...failing];
+}
+
+/** Trying again before the first cooldown ends would meet the same pause. */
+function retryWaitMs(tried: readonly EndpointState[], at: number, fallbackMs: number, maxMs: number): number {
+  const ends = tried.map((state) => state.coolingDownUntil).filter((until) => until > at);
+  return Math.min(ends.length > 0 ? Math.min(...ends) - at : fallbackMs, maxMs);
 }
 
 function recentStateFailures(state: EndpointState, at: number): number {

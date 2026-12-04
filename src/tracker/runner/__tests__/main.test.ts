@@ -136,7 +136,8 @@ describe("discovery-only runner", () => {
     expect(statuses(t.report)).toMatchObject({ "v2:uniswap": ["committed", 1], "v4:uniswap": ["committed", 1] });
     expect(t.report.lastCycleError).toContain("endpoint failed");
     expect(t.report.failure).toBeUndefined();
-  });
+    expect(t.stderr).toContain("every logs endpoint failed; trying them again in");
+  }, 15_000);
   it("alerts on a stuck stream", async () => {
     const t = await run(defaults, "stuck-stream");
     expect(t.code).toBe(2); expect(t.stderr).toContain("ALERT");

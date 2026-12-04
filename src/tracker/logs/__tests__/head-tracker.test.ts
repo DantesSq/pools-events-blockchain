@@ -35,6 +35,8 @@ function harness(initial: BlockHeader[], endpointCount = 2, reorgDepth = 3) {
     },
     defaultMaxRequestsPerSecond: Infinity,
     log: { warn: () => {} },
+    // its tests take every endpoint down to see what the caller does next; the pool's second round is tested with the pool
+    retryWaitMaxMs: 0,
     createClient: (url, instrument) => {
       const index = states.findIndex((state) => state.url === url);
       const state = states[index]!;

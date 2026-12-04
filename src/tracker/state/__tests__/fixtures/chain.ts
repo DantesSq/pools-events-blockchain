@@ -54,6 +54,8 @@ export function chainHarness(initial: BlockHeader[], options: { reorgDepth?: num
   };
   const pool = createRpcPool({
     config, defaultMaxRequestsPerSecond: Infinity, log: { warn: () => {} },
+    // its tests take every endpoint down to see what the caller does next; the pool's second round is tested with the pool
+    retryWaitMaxMs: 0,
     createClient: (url, instrument) => {
       const index = endpoints.findIndex((endpoint) => endpoint.url === url);
       const endpoint = endpoints[index]!;

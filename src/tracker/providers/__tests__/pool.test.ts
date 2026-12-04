@@ -23,7 +23,7 @@ const HANG = Symbol("hang");
  * Fake viem clients, one per URL. Each action sends ONE request through the pool's instrument —
  * exactly where the real transport calls it — and answers from a script (the last answer repeats).
  */
-function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options: { stateTimeoutMs?: number } = {}) {
+function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options: { stateTimeoutMs?: number; retryWaitMaxMs?: number } = {}) {
   const calls: { url: string; method: string }[] = [];
   const sleeps: number[] = [];
   const warnings: string[] = [];
@@ -55,6 +55,8 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options
     cooldownBaseMs: 5_000,
     cooldownMaxMs: 20_000,
     stateTimeoutMs: options.stateTimeoutMs,
+    // off unless a test is about it: a second round would change every other test's counts
+    retryWaitMaxMs: options.retryWaitMaxMs ?? 0,
     now: () => clock,
     sleep: async (ms) => {
       sleeps.push(ms);
@@ -331,8 +333,69 @@ describe("state reads", () => {
     const revert = new RpcError("execution reverted", { method: "eth_call", code: 3 });
     const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [revert, 1n], b: [2n] });
     await t.state().catch(() => {});
+    expect(await t.state()).toBe(2n);
+    // still in the turns: one counted failure would have put it behind b
     expect(await t.state()).toBe(1n);
-    expect(t.urls()).toEqual(["a", "a"]);
+    expect(t.urls()).toEqual(["a", "b", "a"]);
+  });
+
+  it("take turns among the endpoints with no recent failure", async () => {
+    const t = harness([rpc("a", ["state"]), rpc("b", ["state"]), rpc("c", ["state"])], { a: [1n], b: [2n], c: [3n] });
+    for (let i = 0; i < 4; i++) await t.state();
+    expect(t.urls()).toEqual(["a", "b", "c", "a"]);
+  });
+
+  it("go fewest recent failures first when every endpoint has some", async () => {
+    const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [down(), down(), 1n], b: [down(), 2n] });
+    await t.state().catch(() => {});
+    expect(await t.state()).toBe(2n);
+    expect(await t.state()).toBe(2n);
+    expect(t.urls()).toEqual(["a", "b", "a", "b", "b"]);
+    expect(t.pool.stats().map(({ coolingDownUntil }) => coolingDownUntil)).toEqual([null, null]);
+  });
+});
+
+describe("after every endpoint failed", () => {
+  it("wait for the first cooldown to end, then try every endpoint once more", async () => {
+    const t = harness([rpc("a", ["head"]), rpc("b", ["head"])], { a: [rateLimited(), 1n], b: [rateLimited(), 2n] }, { retryWaitMaxMs: 30_000 });
+    expect(await t.head()).toBe(1n);
+    expect(t.sleeps).toEqual([5_000]);
+    expect(t.urls()).toEqual(["a", "b", "a"]);
+    expect(t.warnings.at(-1)).toContain("every head endpoint failed; trying them again in 5000ms");
+  });
+
+  it("wait the base cooldown when none is cooling down", async () => {
+    const t = harness([rpc("a", ["head"])], { a: [down(), 1n] }, { retryWaitMaxMs: 30_000 });
+    expect(await t.head()).toBe(1n);
+    expect(t.sleeps).toEqual([5_000]);
+  });
+
+  it("wait no longer than the cap, then try even an endpoint still cooling down", async () => {
+    const t = harness([rpc("a", ["head"])], { a: [rateLimited(), 1n] }, { retryWaitMaxMs: 3_000 });
+    expect(await t.head()).toBe(1n);
+    expect(t.sleeps).toEqual([3_000]);
+  });
+
+  it("try again only once, and report both rounds", async () => {
+    const t = harness([rpc("a", ["head"])], { a: [down()] }, { retryWaitMaxMs: 30_000 });
+    const error = (await t.head().catch((e) => e)) as RpcError;
+    expect(error.message).toContain("a (transient), a (transient)");
+    expect(t.sleeps).toEqual([5_000]);
+  });
+
+  it("do not wait when every endpoint lacks the block: a later head poll settles that, not time", async () => {
+    const t = harness([rpc("a", ["head"]), rpc("b", ["head"])], { a: [new BlockNotFoundError({ blockNumber: 1n })] , b: [new BlockNotFoundError({ blockNumber: 1n })] }, { retryWaitMaxMs: 30_000 });
+    expect((await t.head().catch((e) => e) as RpcError).kind).toBe("behind-head");
+    expect(t.sleeps).toEqual([]);
+    expect(t.urls()).toEqual(["a", "b"]);
+  });
+
+  it("do not try again when no failure was the endpoint's health", async () => {
+    const unsupported = new RpcError("method not supported", { method: "eth_blockNumber", knownKind: "unsupported" });
+    const t = harness([rpc("a", ["head"])], { a: [unsupported, 1n] }, { retryWaitMaxMs: 30_000 });
+    expect((await t.head().catch((e) => e) as RpcError).kind).toBe("unsupported");
+    expect(t.sleeps).toEqual([]);
+    expect(t.urls()).toEqual(["a"]);
   });
 });
 
