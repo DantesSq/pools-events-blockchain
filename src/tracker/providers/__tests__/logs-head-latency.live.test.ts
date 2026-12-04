@@ -19,13 +19,15 @@ import { createEndpointClient, toRpcError, type EndpointClient } from "../endpoi
  * 1,000 and 3,000 blocks (v2 and v3 snapshot again instead). The endpoints take turns request by
  * request; the timeout is 60 s, so a request today's 20 s cuts off shows whether it answers late or
  * never. Run it with no runner on the same endpoints.
- * Gate: TRACKER_LIVE=1; about 1,000 requests, 10 to 20 minutes.
+ * Gate: TRACKER_LIVE=1; about 700 requests, about 30 minutes (a round took 90 s on 2026-12-04).
  */
 const live = process.env.TRACKER_LIVE === "1" ? describe : describe.skip;
 
-const rounds = 30;
+// on 2026-12-04 a round took about 90 s: 30 did not fit in 45 minutes
+const rounds = 20;
 const timeoutMs = 60_000;
 const todayTimeoutMs = 20_000;
+const slowMs = 5_000;
 const CATCH_UP_URL = "https://rpc.mevblocker.io";
 
 type Filter = { name: string; address?: Address; events: readonly AbiEvent[] };
@@ -69,16 +71,19 @@ live("head and log latency per endpoint — live", () => {
         for (const { endpoints, request } of requests) {
           for (const endpoint of endpoints) samples.push({ round, ...await timeRequest(endpoint, request, block) });
         }
-        console.log(`[latency] round ${round + 1}/${rounds} at ${block.number}, ${Math.round((Date.now() - startedAt) / 1000)} s`);
+        const slow = samples.filter((sample) => sample.round === round && sample.ms > slowMs)
+          .map(({ endpoint, request, ms, outcome }) => `${new URL(endpoint).host} ${request} ${Math.round(ms)} ms ${outcome}`);
+        console.log(`[latency] round ${round + 1}/${rounds} at ${block.number}, ${Math.round((Date.now() - startedAt) / 1000)} s; over ${slowMs} ms: ${slow.join("; ") || "none"}`);
+        // a timed-out test never reaches `finally`
+        saveReport(path, samples);
       }
     } finally {
-      const summary = summarize(samples);
+      const summary = saveReport(path, samples);
       for (const line of summary) console.log(`[latency] ${new URL(line.endpoint).host} ${line.request}: ${JSON.stringify({ ...line, endpoint: undefined, request: undefined })}`);
-      writeFileSync(path, JSON.stringify({ timeoutMs, todayTimeoutMs, summary, samples }, null, 2) + "\n");
       console.log(`[latency] report: ${path}`);
     }
     expect(samples.length).toBeGreaterThan(0);
-  }, 45 * 60 * 1000);
+  }, 60 * 60 * 1000);
 });
 
 /** The runner's state log queries on ETH, as the v2, v4 and v3 pollers send them. */
@@ -142,6 +147,12 @@ async function timeRequest(endpoint: Endpoint, request: Request, block: Block) {
     const method = request.kind.startsWith("logs") ? "eth_getLogs" : "eth_getBlock";
     return { endpoint: endpoint.url, request: requestName(request), ms: performance.now() - began, outcome: toRpcError(error, method).kind, logs: null };
   }
+}
+
+function saveReport(path: string, samples: readonly Sample[]) {
+  const summary = summarize(samples);
+  writeFileSync(path, JSON.stringify({ timeoutMs, todayTimeoutMs, summary, samples }, null, 2) + "\n");
+  return summary;
 }
 
 function summarize(samples: readonly Sample[]) {
