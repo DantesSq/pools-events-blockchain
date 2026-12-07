@@ -15,6 +15,11 @@ it("parses both modes and requires bounded execution", () => {
   }
 });
 
+it("refuses a time budget longer than a timer can wait", () => {
+  expect(parseRunnerArgs(["ETH", "--max-requests=100", "--max-seconds=2147483"]).maxSeconds).toBe(2_147_483);
+  expect(() => parseRunnerArgs(["ETH", "--max-requests=100", "--max-seconds=2147484"])).toThrow("at most 2147483");
+});
+
 it("tracks v4 unless opted out, and opts out only in the full mode", () => {
   expect(parseRunnerArgs(["ETH", "--no-v4", "--max-requests=100", "--max-seconds=60"])).toMatchObject({ v4: false, v3: true });
   expect(() => parseRunnerArgs(["ETH", "--discovery-only", "--no-v4", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");

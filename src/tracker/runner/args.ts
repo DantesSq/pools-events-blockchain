@@ -1,5 +1,8 @@
 export const runnerUsage = "usage: bun --no-env-file src/main.ts <CHAIN> [--discovery-only] [--once] [--migrate] [--cex-targets | --binance-targets] [--no-v4] [--no-v3] [--publish] --max-requests=<N> --max-seconds=<N>";
 
+/** The time budget is one `setTimeout`, and Bun fires a delay past 2^31 − 1 ms at once. */
+const MAX_SECONDS = Math.floor((2 ** 31 - 1) / 1000);
+
 export function parseRunnerArgs(args: string[]) {
   const [chain, ...flags] = args;
   if (!chain || new Set(flags).size !== flags.length) throw new Error(runnerUsage);
@@ -29,7 +32,8 @@ export function parseRunnerArgs(args: string[]) {
   }
   const maxRequests = limits.get("max-requests");
   const maxSeconds = limits.get("max-seconds");
-  if (maxRequests === undefined || maxSeconds === undefined || !Number.isSafeInteger(maxSeconds * 1000)) throw new Error(runnerUsage);
+  if (maxRequests === undefined || maxSeconds === undefined) throw new Error(runnerUsage);
+  if (maxSeconds > MAX_SECONDS) throw new Error(`--max-seconds must be at most ${MAX_SECONDS}: a longer timer would end the run at once`);
   // discovery alone tracks no tokens and no pool state: these flags would do nothing
   if (discoveryOnly && (cexTargets || binanceTargets || !v4 || !v3 || publish)) throw new Error(runnerUsage);
   // Binance's list stands in for cex's where there is no cex Redis; cex already reads Binance

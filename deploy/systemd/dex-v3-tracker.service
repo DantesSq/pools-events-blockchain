@@ -1,0 +1,24 @@
+# The ETH tracker, publishing to dex-v3-redis (deploy/README.md). Runs as root from the repository,
+# by choice (PLAN.md, "Running it for good on the VPS").
+[Unit]
+Description=dex-v3 tracker, ETH, publishing to Redis 6381
+Wants=network-online.target dex-v3-redis.service
+After=network-online.target dex-v3-redis.service
+
+[Service]
+WorkingDirectory=/root/pools-events-blockchain
+# systemd looks a bare command up in a fixed list of directories, not in PATH; bun installs to ~/.bun/bin
+Environment=PATH=/root/.bun/bin:/usr/local/bin:/usr/bin:/bin
+# About 23 days: Bun cannot wait longer than 2,147,483 s (`runner/args.ts`). The time-budget stop
+# (exit 2) then restarts it like a failure; every restart is a new epoch for consumers.
+ExecStart=/usr/bin/env bun --no-env-file src/main.ts ETH --cex-targets --publish --max-requests=1000000000 --max-seconds=2000000
+Restart=on-failure
+RestartSec=30
+# a SIGTERM stop saves the checkpoints and exits 143
+SuccessExitStatus=143
+# a stop waits for the requests in flight, and a pool retry can add up to 30 s
+TimeoutStopSec=120
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

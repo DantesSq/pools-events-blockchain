@@ -1,0 +1,13 @@
+# Redis for the tracker's `dex:v3:*` contract (deploy/README.md). No persistence: the tracker writes
+# everything again on each new connection. Ports 6379 and 6380 belong to other projects.
+[Unit]
+Description=dex-v3 Redis (127.0.0.1:6381, no persistence)
+After=network.target
+
+[Service]
+ExecStart=redis-server --port 6381 --bind 127.0.0.1 --save "" --appendonly no --maxmemory-policy noeviction --daemonize no
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

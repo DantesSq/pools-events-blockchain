@@ -704,8 +704,68 @@ v2 runs on the real databases (one bounded hour so far). What is left before it 
       it is asked only after both others fail.
     - 1rpc is unusable for state.
   - B2 done (D48): state reads give up after 5 s and go to the endpoint with the fewest recent
-    failures first, and 1rpc no longer serves state. To check live: a `--cex-targets` start on the
-    VPS, whose v4 snapshot should be back near 10 minutes and its cycles near 6 to 9 s.
+    failures first, and 1rpc no longer serves state. Checked live (VPS, 2026-12-03, 30 minutes,
+    `data/tracker.ETH.2026-12-03T20-37-34.058Z.json`): v4 snapshot 899 s (unfinished after 25
+    minutes before), v3 104 s, v2 16.5 s; blastapi answered 2,882 `eth_call` with 5 failures. The run
+    never reached a steady cycle: mevblocker's 34 timeouts were now mostly `eth_getLogs` and
+    `eth_getBlockByHash`, which still wait 20 s (v4's catch-up of 85 blocks took 170 s).
+  - C1 measured (VPS, 2026-12-04, `providers/__tests__/logs-head-latency.live.test.ts`, report
+    `data/logs-head-latency.ETH.2026-12-04T18-39-34.113Z.json` on the VPS). Per endpoint it timed
+    the latest block, a block by number and by hash, one block's logs by hash and a 10-block range
+    with the v2, v4 and v3 state filters, and mevblocker's v4 gap-replay ranges (1,000 and 3,000
+    blocks). 20 rounds (30 did not fit in 45 minutes), a 60 s timeout. Answered requests mostly took
+    40–160 ms:
+
+    | Endpoint | Head | Logs |
+    |---|---|---|
+    | publicnode | 60 of 60 answered, the slowest in 471 ms | not a logs endpoint |
+    | mevblocker | 1 timeout; 2 answers after 15 and 33 s | about 10% of reads by hash never answered within 60 s; a few answers after 7–32 s |
+    | blastapi | not a head endpoint | 116 of 120 answered (4 transient), all but one within 300 ms (one after 13.6 s) |
+    | drpc | 70–80% answered with a 429 | 40–60% answered with a 429 |
+    | 1rpc | median 3.7–7 s, 19 of 60 failed | not a logs endpoint |
+
+    - A late answer is rare, and another endpoint answers sooner than one is waited for.
+    - The order wasted time: drpc, second for head and for logs, mostly answered with a 429, while
+      the two best were asked third.
+    - For later: mevblocker refused 38 of the 40 v4 ranges of 1,000 and 3,000 blocks as too many
+      results (its 10,000-result cap), and the other 2 timed out, so a long v4 gap replay starts
+      with pages that get halved.
+  - C3 done (D50): every request gives up after 5 s, head and logs as well as state. Head order is
+    publicnode → mevblocker → drpc, logs mevblocker → blastapi → drpc, and 1rpc is removed. Tests
+    that took `ETHEREUM.rpcs[0]` to be mevblocker now look up the first logs (or state) endpoint.
+    Wide log pages (catch-up, `discover`) were not measured; one that times out is halved and goes
+    to the next endpoint (range controller), which costs requests, not the page. Checked live on
+    the VPS, 2026-12-07, two 45-minute `--cex-targets` runs (`--max-seconds=2700`):
+    - Before C3 (the VPS had not pulled it; D48 and D49, `data/tracker.ETH.2026-12-07T19-15-02.609Z.json`):
+      a cold start 4 days behind, so v4 snapshotted (941 s) and v2 and v3 twice each. 62 cycles,
+      none failed. 59 steady cycles averaged 9.1 s, the slowest 73.6 s. mevblocker had 24 timeouts
+      of 20 s and 15 429s; drpc 33 429s in 145 requests. `eth_call`: blastapi 2,465, mevblocker 849,
+      drpc 77. Memory 398 MB.
+    - With C3 (`data/tracker.ETH.2026-12-07T20-03-37.159Z.json`), from the first run's checkpoints:
+      no snapshot, v4 replayed, first cycle 4.9 s. 126 cycles, none failed. 124 steady cycles
+      averaged 6.8 s (slowest family 3.9 s), the slowest 24.8 s. publicnode served the head: 317
+      requests, no error. mevblocker had 11 timeouts of 5 s and no `behind-head`, so it had every
+      block publicnode announced. drpc had 2 429s. `eth_call`: mevblocker 80, drpc 57, blastapi 40.
+      About 1,710 requests over 244 blocks, 7.0 per block. Memory 394 MB. The time budget stopped
+      it inside v3's step (its `execution` error, lag 2).
+    - 3c on these checkpoints passed (`data/soak-conformance.ETH.2026-12-07T20-59-48.788Z.json`,
+      VPS):
+      - v2: 4,510 pairs, 297 changed, 0 mismatches.
+      - v4: 49,771 pools, 330 changed, 0 mismatches, 0 unread.
+      - v3: 5,970 pools, 283 changed, 0 mismatches, 0 unread, 13 never initialized.
+      - 3,278 requests in 16 minutes. The check's back-to-back pages met many limits: mevblocker 94
+        429s and 12 timeouts, blastapi 181 compute-unit refusals, drpc 46 429s. One page failed on
+        every state endpoint, and D49's single retry 4.5 s later read it.
+  - C2 done (D49), from 3c's first try: fewest failures first had put every state page on blastapi,
+    whose cap is compute units per second, and a page that failed on all three endpoints ended the
+    check (the runner would have lost its v4 snapshot the same way, as a failed cycle starts again).
+    State reads now take turns among the endpoints with no recent failure; a request that every
+    endpoint failed by a timeout, 429 or transient error waits for the first cooldown and tries them
+    all once more; a failed `soak-conformance` prints and saves the one-line message, not viem's
+    error with the request body (about 90,000 characters for one 256-call page). At 3c's failure
+    rates (mevblocker and drpc each failed within its first 23 requests) blastapi is often the only
+    clean endpoint and still takes most pages, so the retry is what saves a run; the live recheck
+    shows the split in each endpoint's `eth_call` count.
 - **Re-probe the ETH endpoints**, from the VPS (a separate ask: its output replaces the measured
   values in `ethereum.ts`): blastapi, publicnode and 1rpc were unusable for the probe on 2026-09-30;
   in `log-discovery.live` on 2026-10-02 drpc failed all 9 log pages over old blocks (it served
@@ -794,15 +854,43 @@ Steps, one approval each:
    - Seen in 3b for step 4: with mevblocker timing out (47 times), steady cycles took 58 s on average
      and 107 s at most, so a stream's head was rewritten up to 141 s apart and expired in between,
      and blocks were 84 s old on average when their head appeared.
-   - 3c: the CEX-list checkpoints against the chain. `compareNewestCheckpoints` now takes the run's
-     `targetSources`, and `soak-conformance` passes `TRACKER_TARGETS` (default `binance`) with a
-     6,000-request budget. To run on the VPS after a `--cex-targets` run.
-4. A VPS run that measures block-to-Redis time, and the longest gap between two writes of a stream's
-   head: with a cycle of about 21 s and some much longer, the 60 s expiry may be too short. The port is
-   checked free first.
-5. Latency: estimated from the first `--cex-targets` run's metrics, to be replaced by step 4's
-   measurement: 14–19 s on average and about 29 s at worst, most of it the 12 s wait between cycles and the families' steps one after another.
-   The budget stop goes here too, as every restart makes consumers read everything again.
+   - 3c, done (2026-12-04, on the VPS, `TRACKER_TARGETS=cex`,
+     `data/soak-conformance.ETH.2026-12-03T22-30-57.200Z.json`): the checkpoints of the 30-minute
+     `--cex-targets` run with D48 equal the chain. v2: 4,511 pairs, 105 changed since the snapshot, 0
+     mismatches. v4: 48,437 pools, 229 changed, 0 mismatches, 0 unread. v3: 5,974 pools, 8 changed, 0
+     mismatches, 0 unread, 13 never initialized. 2,733 requests in 17 minutes (v4 2,440); 3 mevblocker
+     timeouts, two drpc 429s. `compareNewestCheckpoints` takes the run's `targetSources`, and
+     `soak-conformance` passes `TRACKER_TARGETS` (default `binance`) with a 6,000-request budget. The
+     try before failed after 505 s: one v4 bitmap page failed on all three state endpoints, the last
+     being blastapi's 429 ("compute units per second capacity").
+4. Block-to-Redis time and head expiry, done (2026-12-07, VPS, no new code). A 45-minute
+   `--cex-targets --publish` run (`data/tracker.ETH.2026-12-07T21-27-27.089Z.json`) wrote to a
+   Redis started on `127.0.0.1:6381` (no persistence, `noeviction`; 6379, 6380 and the Docker
+   processes left alone). It was sampled with `redis-cli` every 5 minutes and checked for head keys
+   every 10 s. The run was done by a Claude session on the VPS.
+   - 0 failed cycles, 0 publish failures; steady cycles 6.4 s on average, 16 s at most.
+   - Block age when its head record was written:
+
+     | Stream | Average | Worst | Write time, average / worst |
+     |---|---|---|---|
+     | v2 | 12.4 s | 18.9 s | 16 / 334 ms |
+     | v3 | 17.3 s | 30.5 s | 32 / 179 ms |
+     | v4 | 16.2 s | 50.7 s | 102 / 941 ms |
+
+   - All three head keys were present in all 246 checks of the steady phase (42 minutes), so the
+     60 s expiry stays.
+   - At start, v4's first head expired once for about 40 s, because v3's 74.5 s snapshot held up the
+     next cycle; that is the expiry doing its job. At stop the publisher deletes the heads
+     (`connection.retire()`).
+   - At the end Redis held 14,563 keys in 15 MB: 4,463 v2, 1,963 v3 and 8,135 v4 records. Memory 399 MB.
+   - v3's `stale` with one `execution` error at the end is the time-budget stop cutting its last
+     step, as in the C3 run.
+   - `git pull` on the VPS failed for that session (`Permission denied (publickey)`); the
+     checkout was already at `a419555`.
+5. Latency (step 4 replaces the estimate of 14–19 s on average, 29 s at worst): 12–17 s on average,
+   most of it the 12 s wait between cycles. The worst was 51 s, in v4. Left: running it for good, and
+   with it the budget stop, since every restart makes consumers read everything again (see "Running
+   it for good on the VPS" under Phase 6).
 
 ### Phase 6 — v4 workflow, then v3
 State is kept from the PoolManager's logs (D34), for hookless pools only (D35), with depth as a
@@ -826,8 +914,18 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
   whitelist (its change event) and on new registry pools (discovery's `inserted`), and a band can
   only drift for a pool with a log in the step, so a steady step can cost in proportion to its
   logs. A prerequisite for the faster chains, not for ETH.
-- **Running it for good on the VPS**: a unit that runs as `admin`, not root, and a rule for the
-  budget stop (exit 2) of a service meant to run without end: a restart policy, or no budget.
+- **Running it for good on the VPS** (decided 2026-12-07).
+  - Two systemd units, kept in the repo (`deploy/systemd/`, installed by copying; `deploy/README.md`):
+    `dex-v3-redis` (Redis on `127.0.0.1:6381`, no persistence, `noeviction`) and `dex-v3-tracker`
+    (`main.ts ETH --cex-targets --publish`).
+  - The tracker runs as root from `/root/pools-events-blockchain`, the user's choice over moving it
+    to `admin`.
+  - A 2,000,000 s budget (about 23 days); `Restart=on-failure` after 30 s also restarts it after the
+    budget stop (exit 2). Bun fires a `setTimeout` longer than 2^31 − 1 ms at once, so `--max-seconds`
+    above 2,147,483 would have ended the run at its start; `runner/args.ts` now refuses it.
+  - A `systemctl stop` is a clean SIGTERM stop (exit 143, declared a success).
+  - Each restart is a new epoch, so consumers read everything again.
+  - While it runs, `discover` and `reconcile-v2` cannot take the database lock: stop the unit first.
 - **State steps side by side**: the runner steps v2, v4 and v3 one after another on each head
   update; they share no stream, so they could step together. Measured (Part 1, step timings): 0.66 s
   less per steady cycle (1.86 s to 1.20 s) and about 50 s less at startup. Deferred to Phase 5, where
@@ -846,6 +944,40 @@ Checkpoint restore, the witness reader's parent read and the head tracker keep t
 reads; `logs/canonical.ts` can take them over when they are next touched.
 The v3 and v4 repair check still copies every state once per block (`stream.snapshot()`), which is fine
 on ETH and too much for a chain with sub-second blocks; `stream.states()` reads them without a copy.
+
+**Other chains, after ETH is finished** (discussed 2026-12-07; only the order is decided):
+- Wanted: BSC, BASE, ROBINHOOD, Solana; then HyperEVM, Unichain, Polygon, Arbitrum, OP, Avalanche,
+  NEAR, TON, Aptos, Sui, Cronos, BRC-20, maybe more. Busy main chains every block; most others every
+  5–10 s on free endpoints only, which at those rates should stay under their limits. ETH stays on
+  free endpoints (mevblocker, blastapi): 12 s blocks, 7.2 requests per block measured, about 1.6M a
+  month.
+- One `getLogs` per block is ETH only (`tipByBlockHash`); the other chain files poll ranges every
+  `pollIntervalMs`. Still per block on every chain: the head tracker reads one header per new block
+  (`logs/head-tracker.ts`), and the 64-block limits (`reorgDepth`, `stateGapThresholdBlocks`) count
+  blocks, not time: 6.5 s on ROBINHOOD and 29 s on BSC, so a step slower than that snapshots v2 and
+  v3 again.
+- Fewer requests, ideas not decided:
+  - One log query per poll for every family at the head, routed locally. D44 kept the queries
+    separate because of gap replays, which this does not touch.
+  - Headers from a `newHeads` subscription, with today's walk as the fallback. Never logs from a
+    subscription: nothing is replayed after a disconnect, and "no logs" looks the same as dropped ones.
+  - On fast chains, one range page per poll, checked against the journaled hashes.
+  - Discovery every few minutes instead of every block.
+  - With all of them a chain costs about 2 requests per poll: about 1M a month at 5 s, 0.5M at 10 s
+    (estimates).
+- Creation logs: discovery already reads only registered factories (D41). It could also filter by
+  target token at the RPC: the creation events index both tokens, so 2 queries per family. That keeps
+  a big chain's registry, and so the per-cycle re-selection, small, but needs a history scan for each
+  newly listed token. v4 hooks are not indexed: hooked pools could be dropped before they are stored
+  instead of at selection. These filters save bytes, CPU and disk, not requests.
+- The work grows with pool types and VMs, not with RPC or VPS:
+  - EVM chains on Uniswap-style pools need config and deployments.
+  - Others need new pool types (Solidly-style, Algebra, Liquidity Book, Pancake v3's own `Swap`
+    event), each with a quoter in the replica client.
+  - Solana, Sui, Aptos, TON and NEAR need a tracker each. For a few tokens the simplest one reads
+    pool state every few seconds.
+  - BRC-20 has no AMM state; it comes from marketplace APIs.
+  - Chains are to be ranked by CEX target tokens per chain, but `cex-tokens-probe` knows only 4 chains.
 
 ---
 
@@ -902,6 +1034,8 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D46 | Redis output: a new contract, `dex:v3:*`, in its own Redis, not the old plane's `dex:v2:*`. There a pool is fresh only if rewritten within 60 s, which would mean rewriting every pool (about 58,000 with the CEX targets) every 40 s though almost none changed; here freshness belongs to the state stream. `dex-cex-arb` therefore needs a new reader. Only pools that can be priced are published; the empty ones stay tracked. Published per family step, by comparing states with what was last published | Phase 5, Part 2 |
 | D47 | Gap limits after measuring long replays (2026-12-02, `state/__tests__/gap-replay.live.test.ts`, from the laptop, `data/gap-replay.ETH.2026-12-02T14-02-09.190Z.json`). v4 replays up to 3,000 blocks (about 10 h; was 300, D40): 3,001 blocks took 103 s and about 105 requests against a CEX-list snapshot of about 13 minutes and 2,500. A replay costs about the same at any length, since the last 64 blocks are one page each and the older ones a few range pages; endpoint timeouts dominate (the laptop took 87 s for 256 blocks, the VPS 49 s for 249). 10,000 v4 blocks failed on every logs endpoint, so the limit stays at what worked. v3 keeps a snapshot past 64 blocks: 1,015 blocks took 171 s (21,563 logs, the whole chain's v3 logs) against a 62–120 s snapshot, and 3,000 failed like v4's 10,000. v2 unchanged (a 5 s snapshot). A replay that fails is tried again every cycle and never falls back to a snapshot, but its read pages stay applied | `src/tracker/v4/state/poller.ts` |
 | D48 | State reads after measuring each endpoint's `eth_call` pages (B1, 2026-12-03, VPS): a state request is given up after 5 s (the transport keeps 20 s for logs and head, not measured); healthy endpoints are asked for state fewest unhealthy failures in the last 10 minutes first, config order breaking ties, counted by time because a sidelined endpoint gets no requests that would push its failures out; logs keep config order, as their page size depends on the endpoint. 1rpc loses the `state` role. Page size stays 256: time grows with the calls on every endpoint. Cooldown rules unchanged | `src/tracker/providers/pool.ts`, `src/chains/ethereum.ts` |
+| D49 | After Phase 5 step 3c's first try (2026-12-03, VPS) failed on one v4 page refused by all three state endpoints, the last blastapi's 429 for compute units per second. State reads take turns among the healthy endpoints with no unhealthy state failure in the last 10 minutes; those with failures follow, fewest first (D48's order). A request that failed on every endpoint, at least one failure a timeout, 429 or transient error, waits until the first cooldown ends (5 s if none is cooling, at most 30 s) and tries every endpoint once more, for every role. `behind-head` and `invalid-response` on every endpoint go straight back (an orphaned hash or a block not yet propagated, which a later head poll settles), as do capability failures (`no-archive`, `unsupported`) and caller-handled kinds. A stop can therefore come up to 30 s late. Updates D48's "fewest failures first" | `src/tracker/providers/pool.ts` |
+| D50 | After timing head and log requests per endpoint (C1, 2026-12-04, VPS): every request gives up after 5 s, D48's state timeout now for every role, as a late answer (7–32 s) is rare and another endpoint answers sooner. ETH order: head publicnode → mevblocker → drpc; logs mevblocker → blastapi → drpc, mevblocker first for its long ranges; state unchanged (turns, D49). 1rpc removed. Wide log pages were not measured; one that times out is halved by the range controller. Updates D48's "the transport keeps 20 s for logs and head" | `src/tracker/providers/pool.ts`, `src/chains/ethereum.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).
