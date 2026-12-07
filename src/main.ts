@@ -7,7 +7,7 @@ import { DISCOVERY_BLOCKS_BY_HASH, HeadDiscovery, type HeadDiscoveryResult } fro
 import type { BlockRef } from "@/tracker/discovery/types";
 import { HeadTracker } from "@/tracker/logs/head-tracker";
 import { JournalLogSource } from "@/tracker/logs/journal-source";
-import type { BlockHeader } from "@/tracker/logs/types";
+import type { BlockHeader, HeadUpdate } from "@/tracker/logs/types";
 import { createTrackerMetrics, type StreamMetrics } from "@/tracker/metrics/collector";
 import { startMetricsReporter } from "@/tracker/metrics/report";
 import { RpcError } from "@/tracker/providers/errors";
@@ -15,6 +15,7 @@ import { parseRunnerArgs, runnerUsage } from "@/tracker/runner/args";
 import { retriesNextCycle } from "@/tracker/runner/cycle-failure";
 import { discoveryReady } from "@/tracker/runner/discovery-ready";
 import { pollHead } from "@/tracker/runner/heads";
+import { nextPollDelayMs, runsCycle, type CycleOutcome } from "@/tracker/runner/poll-schedule";
 import { createRunnerRuntime } from "@/tracker/runner/runtime";
 import { stateFamilies } from "@/tracker/runner/state-families";
 import { startWhitelist } from "@/tracker/runner/whitelist";
@@ -27,10 +28,10 @@ import { V4Workflow, type V4StepResult } from "@/tracker/v4/workflow";
 import type { WhitelistManager } from "@/tracker/whitelist/manager";
 
 /**
- * One head observation per cycle, handed to discovery and, unless `--discovery-only`, to the v2
- * state workflow, to one v4 workflow per PoolManager of the chain unless `--no-v4`, and to the
- * chain's one v3 workflow unless `--no-v3`. With `--publish` each family is written to Redis as
- * soon as its own step has read up to the head.
+ * One head observation per cycle, handed, unless `--discovery-only`, to the v2 state workflow, to
+ * one v4 workflow per PoolManager of the chain unless `--no-v4`, and to the chain's one v3 workflow
+ * unless `--no-v3`, then to discovery. With `--publish` each family is written to Redis as soon as
+ * its own step has read up to the head. The next poll is due as `nextPollDelayMs` says.
  */
 export async function main(args: string[]): Promise<number> {
   if (args.length === 1 && args[0] === "--help") { console.log(runnerUsage); return 0; }
@@ -89,25 +90,23 @@ export async function main(args: string[]): Promise<number> {
       });
       if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, metrics: metrics.stream("state:v3") });
     }
+    let lastCycleAt = Number.NEGATIVE_INFINITY;
     do {
       runtime.check();
       let completed = false;
+      let outcome: CycleOutcome = "still";
       try {
         const update = await pollHead(tracker, headMetrics);
-        if (update) {
+        if (update && runsCycle(config, update, lastCycleAt, Date.now())) {
+          lastCycleAt = Date.now();
           cycles++;
-          if (discoveryReady(update, config) || discoveryOwed) {
-            // owed until it completes: after a failed cycle it runs again even if the head has not moved since
-            discoveryOwed = true;
-            const began = performance.now();
-            lastCycle = await discovery.run();
-            discoveryMetrics.time("run", performance.now() - began);
-            discoveryOwed = false;
-            discoveryMetrics.page(lastCycle.deployments.reduce((sum, entry) => sum + entry.inserted + entry.rejected, 0));
-            console.log(`[tracker] ${config.chain} cycle ${cycles}: ${describeDiscovery(lastCycle)}`);
+          if (headMoved(update)) outcome = "moved";
+          if (update.kind === "advanced" && update.head.timestamp !== undefined) {
+            headMetrics.time("head-age", Date.now() - Number(update.head.timestamp) * 1000);
           }
+          // owed until it completes: after a failed cycle it runs again even if the head has not moved since
+          if (discoveryReady(update, config)) discoveryOwed = true;
           const stateSteps: TimedStep[] = [];
-          // after discovery, so pairs it found this cycle can join the stream in the same step
           if (v2 && whitelist) {
             const began = performance.now();
             lastStep = await v2.step(update, whitelist.effective());
@@ -141,6 +140,15 @@ export async function main(args: string[]): Promise<number> {
             if (publisher && v3.stream && head) await publisher.publishV3(v3.stream, head);
           }
           if (stateSteps.length > 1) timeCycle(metrics.stream("runner"), stateSteps);
+          // after the state steps, so it delays no pool's update; a pair it finds joins its stream on the next step
+          if (discoveryOwed) {
+            const began = performance.now();
+            lastCycle = await discovery.run();
+            discoveryMetrics.time("run", performance.now() - began);
+            discoveryOwed = false;
+            discoveryMetrics.page(lastCycle.deployments.reduce((sum, entry) => sum + entry.inserted + entry.rejected, 0));
+            console.log(`[tracker] ${config.chain} cycle ${cycles}: ${describeDiscovery(lastCycle)}`);
+          }
           // last, so reading new tokens delays no pool's update
           if (whitelist && tokens) {
             const began = performance.now();
@@ -155,13 +163,14 @@ export async function main(args: string[]): Promise<number> {
       } catch (error) {
         // a budget or a signal surfaces as an error from whatever was running: that is the stop, not a failed cycle
         if (runtime.snapshot().stopReason || !retriesNextCycle(error)) throw error;
+        outcome = "failed";
         failedCycles++;
         lastCycleError = error instanceof Error ? error.message : String(error);
         metrics.stream("runner").error(error);
         console.error(`[tracker] ${config.chain} cycle failed, the next one tries again: ${lastCycleError}`);
       }
       if (options.once && completed && lastCycle) break;
-      await runtime.wait(config.pollIntervalMs);
+      await runtime.wait(nextPollDelayMs(config, tracker.headers().at(-1), outcome, Date.now()));
     } while (true);
   } catch (error) {
     metrics.stream("runner").error(error);
@@ -203,6 +212,11 @@ export async function main(args: string[]): Promise<number> {
   if (budget.stopReason === "SIGINT") return 130;
   if (budget.stopReason === "SIGTERM") return 143;
   return failure || budget.stopReason ? 2 : 0;
+}
+
+/** A head the cycle had not seen before. */
+function headMoved(update: HeadUpdate): boolean {
+  return update.kind === "initialized" || update.kind === "advanced" || update.kind === "reorg";
 }
 
 /** The block a step's stream stands at, when the step verified it as the head: only then is the stream published. */

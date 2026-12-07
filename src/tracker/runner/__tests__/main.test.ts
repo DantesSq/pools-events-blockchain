@@ -128,6 +128,17 @@ describe("discovery-only runner", () => {
     expect(t.report.cycles).toBeGreaterThan(1);
     expect(t.report.metrics.streams.find((stream: { streamId: string }) => stream.streamId === "head").polls).toBeGreaterThan(1);
   });
+  for (const [scenario, title] of [["late-block", "a block that is late"], ["lagging-head", "a block a lagging endpoint does not have"]]) {
+    it(`asks every second for ${title}, without stepping the head it already has again`, async () => {
+      const t = await run(["ETH", "--discovery-only", "--max-requests=10000", "--max-seconds=3"], scenario);
+      expect(t.code).toBe(2);
+      expect(t.report).toMatchObject({ status: "stopped", stopReason: "time-budget", cycles: 1 });
+      const polls = t.report.metrics.streams.find((stream: { streamId: string }) => stream.streamId === "head").polls;
+      // a wait of pollIntervalMs (10 ms in the fixture) would make hundreds
+      expect(polls).toBeGreaterThanOrEqual(3);
+      expect(polls).toBeLessThanOrEqual(6);
+    }, 15_000);
+  }
   it("tries again on the next cycle after one that failed on its endpoints", async () => {
     const t = await run(defaults, "rate-limited-first-cycle");
     expect(t.code).toBe(0);

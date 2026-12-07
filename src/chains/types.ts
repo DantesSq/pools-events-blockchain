@@ -21,6 +21,13 @@ export interface ChainConfig {
 
   pollIntervalMs: number;
 
+  /**
+   * For chains with fixed slots: the next head poll is due this long after the next block's slot
+   * starts (the head's timestamp + `blockTimeMs`), not `pollIntervalMs` after the cycle, and a
+   * block not out yet is asked for again every second (`runner/poll-schedule.ts`). Unset: every
+   * `pollIntervalMs`.
+   */
+  headPollDelayMs?: number;
 
   reorgDepth: number;
 

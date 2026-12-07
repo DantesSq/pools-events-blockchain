@@ -5,14 +5,22 @@ import { getChainConfig } from "@/chains";
 import { hash, initializeLog, pairLog, v2, v4 } from "../../discovery/__tests__/creation-fixtures";
 
 const originalConfig = getChainConfig;
+const scenario = process.env.RUNNER_TEST_SCENARIO;
+/** the head endpoint answers with the block before the head after the first poll */
+const laggingHead = scenario === "lagging-head";
+/**
+ * ETH's slots, with a head whose slot ended long ago: the next block never comes, so the runner
+ * keeps asking for it. The other scenarios poll a chain without slots every 10 ms.
+ */
+const lateBlock = scenario === "late-block" || laggingHead;
 mock.module("@/chains", () => ({ getChainConfig: (chain: string) => {
   const config = originalConfig(chain);
-  return { ...config, reorgDepth: 3, pollIntervalMs: 10, getLogs: { ...config.getLogs, initialRange: 30_000_000, maxRange: 30_000_000 },
+  return { ...config, reorgDepth: 3, pollIntervalMs: 10, headPollDelayMs: lateBlock ? config.headPollDelayMs : undefined,
+    getLogs: { ...config.getLogs, initialRange: 30_000_000, maxRange: 30_000_000 },
     rpcs: config.rpcs.map((rpc) => ({ ...rpc, maxRequestsPerSecond: 10_000,
       measured: { ...rpc.measured, maxLogsRangeBySparseTopic: 30_000_000, maxLogsRangeByAddress: 30_000_000 } })) };
 } }));
 const pin = v4.deployBlock + 100n;
-const scenario = process.env.RUNNER_TEST_SCENARIO;
 
 function pairCount(factory: Address) {
   return encodeAbiParameters([{ type: "uint256" }], [scenario === "bad-count" ? 2n : factory.toLowerCase() === v2.target.sourceAddress ? 1n : 0n]);
@@ -47,8 +55,9 @@ globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
         const latest = request.params[0] === "latest";
         // the second head poll opens the second cycle: v2 already holds a stream to checkpoint on the way out
         if (latest && ++headPolls === 2 && scenario === "SIGTERM-second-cycle") { process.kill(process.pid, "SIGTERM"); await Bun.sleep(20); }
-        const number = latest ? pin + 32n : BigInt(request.params[0]);
-        return reply({ number: toHex(number), hash: hash(`block:${number}`), parentHash: hash(`block:${number - 1n}`), transactions: [] });
+        const number = !latest ? BigInt(request.params[0]) : laggingHead && headPolls > 1 ? pin + 31n : pin + 32n;
+        return reply({ number: toHex(number), hash: hash(`block:${number}`), parentHash: hash(`block:${number - 1n}`), transactions: [],
+          ...(lateBlock ? { timestamp: toHex(1_000n) } : {}) });
       }
       case "eth_call": {
         const { args } = decodeFunctionData({ abi: multicall3Abi, data: request.params[0].data });

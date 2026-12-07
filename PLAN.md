@@ -888,9 +888,23 @@ Steps, one approval each:
    - `git pull` on the VPS failed for that session (`Permission denied (publickey)`); the
      checkout was already at `a419555`.
 5. Latency (step 4 replaces the estimate of 14–19 s on average, 29 s at worst): 12–17 s on average,
-   most of it the 12 s wait between cycles. The worst was 51 s, in v4. Left: running it for good, and
-   with it the budget stop, since every restart makes consumers read everything again (see "Running
-   it for good on the VPS" under Phase 6).
+   most of it the 12 s wait between cycles. The worst was 51 s, in v4. Running it for good is done
+   (see "Running it for good on the VPS" under Phase 6).
+   - Step A, head polls on ETH's slots and discovery after the state steps (D51, 2026-12-08): done
+     in code, not yet run on the VPS. The 12 s wait after the cycle's work made cycles about 21 s
+     apart, and discovery ahead of the state steps delayed every publish by 2.3 s on average (8.9 s
+     at worst). Expected: blocks reach Redis about 6 s (v2), 9–10 s (v4) and 11 s (v3) after their
+     slot, against 12 / 16 / 17 s. To watch after deploying, against the 2026-12-07 run (0 failed
+     cycles; block age 12.4 / 16.2 / 17.3 s): the head's `head-age` timing (how old a block is
+     when the runner first sees it), `block-age` per stream, CPU, which should about double as
+     cycles come 12 s apart, and failed cycles with `behind-head` on mevblocker. A poll 4 s into the
+     slot can be too early for the head's confirmation on a second endpoint or for the newest
+     block's logs by hash; such a cycle fails and waits the full 12 s, so that block publishes later
+     than before step A. If that happens often, raise `headPollDelayMs`.
+   - Step B, the state steps side by side: waits for the VPS's CPU per cycle. The soak's steady
+     cycle used about 4.95 CPU-s while its requests answered in 40–160 ms, so the steps look bound
+     by CPU, which does not overlap on one thread; the measured 0.66 s gain was computed from steps
+     timed one after another.
 
 ### Phase 6 — v4 workflow, then v3
 State is kept from the PoolManager's logs (D34), for hookless pools only (D35), with depth as a
@@ -926,11 +940,24 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
   - A `systemctl stop` is a clean SIGTERM stop (exit 143, declared a success).
   - Each restart is a new epoch, so consumers read everything again.
   - While it runs, `discover` and `reconcile-v2` cannot take the database lock: stop the unit first.
+  - Done 2026-12-07, 23:22 CET, installed by the VPS Claude session from `deploy/README.md`.
+    - First start: restored from checkpoints with no snapshot, and all 3 head records were present
+      2 minutes after the start. Blocks were 14–23 s old when written, in two samples.
+    - `systemctl restart`: the stop began 23:47:14.8, `Runner stopped: SIGTERM` at 23:47:17.5, the
+      report was written by 23:47:27.6, "Deactivated successfully". The new process restored
+      (no snapshot), and the heads were missing about 60 s in all.
+    - Log volume: about 8.6 MB a day; the per-minute metrics line is about 4.8 KB, 80% of it.
+    - systemd counts the page cache of `ETH.db` in the unit's memory: 637–942 MB, against the
+      runner's own 399 MB resident. `MemoryMax=2G` reclaims cache before it kills anything.
+    - "0 read, 4 unreadable" tokens at every start are the 4 known unreadable CEX tokens (step 1).
+    - Open: `git pull` fails on the VPS (`Permission denied (publickey)`), so the box cannot update
+      itself. `tracker-soak.service`, the 48-hour soak's transient unit of 2026-11-21 (exit 2, the
+      budget stop), keeps systemd "degraded" until `systemctl reset-failed tracker-soak.service`.
 - **State steps side by side**: the runner steps v2, v4 and v3 one after another on each head
   update; they share no stream, so they could step together. Measured (Part 1, step timings): 0.66 s
   less per steady cycle (1.86 s to 1.20 s) and about 50 s less at startup. Deferred to Phase 5, where
   per-block latency reaches Redis consumers; it needs a rule for a family whose step fails while the
-  others succeed.
+  others succeed. Now Phase 5 step 5's step B, waiting for the VPS's CPU per cycle.
 
 ### Later
 BSC / BASE / ROBINHOOD (`src/chains/*.ts` exist with measured RPCs; need `checkpointIntervalBlocks`,
@@ -1036,6 +1063,7 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D48 | State reads after measuring each endpoint's `eth_call` pages (B1, 2026-12-03, VPS): a state request is given up after 5 s (the transport keeps 20 s for logs and head, not measured); healthy endpoints are asked for state fewest unhealthy failures in the last 10 minutes first, config order breaking ties, counted by time because a sidelined endpoint gets no requests that would push its failures out; logs keep config order, as their page size depends on the endpoint. 1rpc loses the `state` role. Page size stays 256: time grows with the calls on every endpoint. Cooldown rules unchanged | `src/tracker/providers/pool.ts`, `src/chains/ethereum.ts` |
 | D49 | After Phase 5 step 3c's first try (2026-12-03, VPS) failed on one v4 page refused by all three state endpoints, the last blastapi's 429 for compute units per second. State reads take turns among the healthy endpoints with no unhealthy state failure in the last 10 minutes; those with failures follow, fewest first (D48's order). A request that failed on every endpoint, at least one failure a timeout, 429 or transient error, waits until the first cooldown ends (5 s if none is cooling, at most 30 s) and tries every endpoint once more, for every role. `behind-head` and `invalid-response` on every endpoint go straight back (an orphaned hash or a block not yet propagated, which a later head poll settles), as do capability failures (`no-archive`, `unsupported`) and caller-handled kinds. A stop can therefore come up to 30 s late. Updates D48's "fewest failures first" | `src/tracker/providers/pool.ts` |
 | D50 | After timing head and log requests per endpoint (C1, 2026-12-04, VPS): every request gives up after 5 s, D48's state timeout now for every role, as a late answer (7–32 s) is rare and another endpoint answers sooner. ETH order: head publicnode → mevblocker → drpc; logs mevblocker → blastapi → drpc, mevblocker first for its long ranges; state unchanged (turns, D49). 1rpc removed. Wide log pages were not measured; one that times out is halved by the range controller. Updates D48's "the transport keeps 20 s for logs and head" | `src/tracker/providers/pool.ts`, `src/chains/ethereum.ts` |
+| D51 | Head polls on a chain's slots (Phase 5 step 5, step A): with `headPollDelayMs` set (ETH 4,000 ms, provisional, as when a block reaches the endpoints is not measured), the next head poll is due at the head's timestamp + `blockTimeMs` + that delay; a head taken late is followed at once, a block not out yet is asked for every second, and a failed cycle still waits `pollIntervalMs`. There a head that has not moved (`unchanged`, `behind`, `pending-confirmation`) runs the cycle once per 30 s (`STILL_HEAD_STEP_MS`, half the head records' 60 s expiry, so a stalled chain keeps them), chosen 2026-12-08 over 12 s: as long as the slot itself, 12 s would have run a full cycle on the old head, pair selection included, for every block later than about 5 s, and published that block after it. `recovery-required` runs the cycle at once, so the steps stop the run; chains without slots run it on every poll, as before. Discovery runs after the state steps, so it delays no publish; a pool it finds joins its stream on the next step, 32 blocks after its creation as before, and discovery stays owed while a state step fails before it. New `head-age` timing on the head stream. Updates D28's and D41's order (discovery first) | `src/tracker/runner/poll-schedule.ts`, `src/main.ts`, `src/chains/types.ts`, `src/chains/ethereum.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).

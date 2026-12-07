@@ -94,6 +94,9 @@ export const ETHEREUM: ChainConfig = {
 
   blockTimeMs: 12_000,
   pollIntervalMs: 12_000,
+  // PROVISIONAL (D51): when a block reaches the endpoints after its slot starts is not measured;
+  // the runner's `head-age` timing shows how often 4 s was too early.
+  headPollDelayMs: 4_000,
 
   // Two epochs — the finality horizon, past which a rollback cannot happen at all.
   reorgDepth: 64,

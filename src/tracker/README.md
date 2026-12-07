@@ -70,7 +70,8 @@ The processing cursor and undo journal are memory-only.
 
 A state stream is one log query. v2's `Sync` is read once for the whole chain, so its stream is
 `v2`; a v4 stream is its PoolManager address. One head tracker per chain serves discovery and
-every stream: the runner polls it once per cycle and hands the same update to each poller.
+every stream: each cycle starts with one poll, and the same update goes to each poller. On a chain
+with slots, the polls repeated while a block is late start no cycle (D51).
 
 Pools join a running stream through `poller.admit(read)`: the poller holds its cursor, `read`
 takes snapshots pinned to exactly that block (multicall, in pages), and the batch is admitted.
@@ -251,16 +252,21 @@ on every endpoint, one of them by a timeout, 429 or transient error, waits for t
 end (at most 30 s) and tries them all once more before the error reaches the caller; a block no
 endpoint has, or a page every endpoint answers wrongly, goes straight back (D49).
 
-Each runner cycle takes one head observation and hands it to discovery, when the head moved, and,
-unless `--discovery-only`, to the state workflows. The cycle's reads are the head (the block and its
-confirmation on a second endpoint), discovery (one `getLogs` for every deployment, one multicall of
+Each runner cycle takes one head observation and hands it, unless `--discovery-only`, to the state
+workflows and then, when the head moved, to discovery, so discovery delays no publish (D51). The
+cycle's reads are the head (the block and its confirmation on a second endpoint), discovery (one `getLogs` for every deployment, one multicall of
 the v2 factory counts) and one log query per state family (v2 `Sync`, v4 PoolManager, v3 pools), by
 hash or by range. More registered protocols add no discovery request. The 48-hour soak of all three
 families measured 7.18 requests per block: 2.1 for the head, 4.3 `getLogs`, 0.8 `eth_call`; per
 cycle 10.9, as a cycle covered about 1.5 blocks. Keeping the three state queries apart was chosen
 over one merged query: v4 keeps its address filter, so replaying a gap reads only the PoolManager's
 logs, not every v2 and v3 log on the chain. A cycle that finds no new block sends one.
-The runner waits `pollIntervalMs` after a cycle's work, so in that soak cycles were 18.2 s apart.
+The runner waited `pollIntervalMs` after a cycle's work, so in that soak cycles were 18.2 s apart.
+A chain with `headPollDelayMs` (ETH 4 s) now polls that long after the next block's slot starts
+and every second while that block is late; a head that has not moved runs the cycle once per 30 s,
+to keep the Redis head records from expiring, and a failed cycle waits `pollIntervalMs` (D51,
+`runner/poll-schedule.ts`). Other chains still wait `pollIntervalMs` after each cycle and run it on
+every poll.
 The lag in the metrics is against the head the cycle saw: 0 means caught up with that head, not
 with the chain, which the state trails by up to one such cycle. Endpoint stats in the report and
 the metrics line count requests per method. `census.ts` and `discover` have no head tracker and check
