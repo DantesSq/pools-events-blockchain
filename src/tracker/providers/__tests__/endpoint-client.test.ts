@@ -53,7 +53,7 @@ describe("endpoint batching", () => {
     it(`pool client creation respects measured supportsBatch=${supportsBatch}`, async () => {
       await capture(async (requests) => {
         const pool = createRpcPool({
-          config: { ...ETHEREUM, rpcs: [{ url: "https://rpc.invalid", roles: ["head"], measured: { ...ETHEREUM.rpcs[0]!.measured, supportsBatch } }] },
+          config: { ...ETHEREUM, rpcs: [{ url: "https://rpc.invalid", roles: ["head"], measured: { ...ETHEREUM.rpcs.find(({ roles }) => roles.includes("head"))!.measured, supportsBatch } }] },
           defaultMaxRequestsPerSecond: Infinity,
         });
         await pool.use({ role: "head" }, (client, endpoint) => endpoint.together(2, () => Promise.all([client.getBlockNumber(), client.getChainId()])));

@@ -5,7 +5,15 @@ import type { ChainConfig } from "./types";
  * Ethereum mainnet.
  *
  * `measured` blocks are PROBE OUTPUT (`bun src/tools/rpc-probe.ts ETH`) — re-run it, do not
- * hand-edit. `roles` are the decision taken from those measurements; array order is preference.
+ * hand-edit. `roles` are the decision taken from those measurements; array order is preference
+ * for every role (state reads take turns from it, `providers/pool.ts`).
+ *
+ * The order comes from latency measured on the VPS (`providers/__tests__/*-latency.live.test.ts`):
+ *  - head, 2026-12-04: publicnode answered all 60 reads, the slowest in 471 ms; mevblocker timed
+ *    out once and answered twice after 15 and 33 s; drpc answered 70–80% with a 429.
+ *  - logs, 2026-12-04: mevblocker stays first for its long ranges, though about 10% of its reads by
+ *    hash never answered; blastapi answered 116 of 120, all but one within 300 ms; drpc 40–60% 429s.
+ *  - state, 2026-12-03: see D48 in PLAN.md.
  *
  * What the probes (2026-09-19, 2026-09-20) showed, and why the roles look the way they do:
  *  - mevblocker is the ONLY free endpoint with a usable log range: 10k blocks, address-filtered
@@ -15,15 +23,31 @@ import type { ChainConfig } from "./types";
  *    the free tier. Those short ranges remain usable for following head with explicit range polling.
  *  - publicnode demands a token for anything older than a few blocks — state at head-1000 and
  *    log windows reaching back 100+ blocks are refused (-32602). Head tracking only.
- *  - 1rpc: no archive, ~1.7s latency, log results differed between the two runs. Last resort.
  *  - DROPPED: rpc.flashbots.net (504 on historical state; its log backend lags head and rejects
  *    head-100 as "beyond current head") and eth.meowrpc.com (HTTP 429 on the first request).
+ *  - DROPPED 2026-12-04: 1rpc.io/eth (no archive, no logs by block hash; its 256-call state pages
+ *    took 7 s at the median with 45% failing; its head reads took 3.7–7 s at the median, and 19
+ *    of 60 failed).
  */
 export const ETHEREUM: ChainConfig = {
   chain: "ETH",
   chainId: 1,
 
   rpcs: [
+    {
+      url: "https://ethereum-rpc.publicnode.com",
+      roles: ["head"],
+      measured: {
+        probedAt: "2026-09-20",
+        supportsBatch: true,
+        archive: false,
+        recentState: false,
+        supportsLogsByBlockHash: true,
+        maxLogsRangeByAddress: 10,
+        maxLogsRangeBySparseTopic: 1,
+        maxLogsRangeByDenseTopic: 1,
+      },
+    },
     {
       url: "https://rpc.mevblocker.io",
       roles: ["logs", "state", "head"],
@@ -36,20 +60,6 @@ export const ETHEREUM: ChainConfig = {
         maxLogsRangeByAddress: 10_000,
         maxLogsRangeBySparseTopic: 10_000,
         maxLogsRangeByDenseTopic: 500,
-      },
-    },
-    {
-      url: "https://eth.drpc.org",
-      roles: ["state", "head", "logs"],
-      measured: {
-        probedAt: "2026-09-20",
-        supportsBatch: true,
-        archive: true,
-        recentState: true,
-        supportsLogsByBlockHash: true,
-        maxLogsRangeByAddress: 10,
-        maxLogsRangeBySparseTopic: 10,
-        maxLogsRangeByDenseTopic: 10,
       },
     },
     {
@@ -67,32 +77,17 @@ export const ETHEREUM: ChainConfig = {
       },
     },
     {
-      url: "https://ethereum-rpc.publicnode.com",
-      roles: ["head"],
+      url: "https://eth.drpc.org",
+      roles: ["state", "head", "logs"],
       measured: {
         probedAt: "2026-09-20",
         supportsBatch: true,
-        archive: false,
-        recentState: false,
+        archive: true,
+        recentState: true,
         supportsLogsByBlockHash: true,
         maxLogsRangeByAddress: 10,
-        maxLogsRangeBySparseTopic: 1,
-        maxLogsRangeByDenseTopic: 1,
-      },
-    },
-    {
-      url: "https://1rpc.io/eth",
-      // not "state": on 2026-12-03 its 256-call pages took 7 s at the median and 45% failed
-      roles: ["head"],
-      measured: {
-        probedAt: "2026-09-20",
-        supportsBatch: true,
-        archive: false,
-        recentState: true,
-        supportsLogsByBlockHash: false,
-        maxLogsRangeByAddress: 1,
-        maxLogsRangeBySparseTopic: 0,
-        maxLogsRangeByDenseTopic: 50,
+        maxLogsRangeBySparseTopic: 10,
+        maxLogsRangeByDenseTopic: 10,
       },
     },
   ],

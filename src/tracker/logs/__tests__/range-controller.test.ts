@@ -5,7 +5,7 @@ import { RpcError } from "../../providers/errors";
 import { createRangeController } from "../range-controller";
 
 const measured: RpcCapabilities = {
-  ...ETHEREUM.rpcs[0]!.measured,
+  ...ETHEREUM.rpcs.find(({ roles }) => roles.includes("logs"))!.measured,
   maxLogsRangeByAddress: 100,
   maxLogsRangeBySparseTopic: 80,
   maxLogsRangeByDenseTopic: 20,

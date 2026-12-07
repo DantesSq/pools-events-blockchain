@@ -36,7 +36,7 @@ function harness(scripts: Script[], preparePage?: PrepareLogPage) {
     getLogs: { initialRange: 4, minUsefulRange: 1, maxRange: 8, tipByBlockHash: false },
     rpcs: scripts.map((script) => ({
       url: script.url, roles: ["logs"] as const,
-      measured: { ...ETHEREUM.rpcs[0]!.measured, maxLogsRangeByDenseTopic: script.range ?? 4 },
+      measured: { ...ETHEREUM.rpcs.find(({ roles }) => roles.includes("logs"))!.measured, maxLogsRangeByDenseTopic: script.range ?? 4 },
     })),
   };
   const pool = createRpcPool({

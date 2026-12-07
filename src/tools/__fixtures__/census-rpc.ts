@@ -36,7 +36,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       }
       case "eth_getLogs": {
         logReads++;
-        if (scenario === "failover" && new URL(url).href === new URL(ETHEREUM.rpcs[0]!.url).href) {
+        if (scenario === "failover" && new URL(url).href === new URL(ETHEREUM.rpcs.find(({ roles }) => roles.includes("logs"))!.url).href) {
           return { jsonrpc: "2.0", id: request.id, error: { code: -32000, message: "header not found" } };
         }
         if (scenario === "stuck-stream") {

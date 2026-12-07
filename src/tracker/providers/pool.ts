@@ -66,10 +66,12 @@ export interface RpcPoolOptions {
   cooldownBaseMs?: number;
   cooldownMaxMs?: number;
   /**
-   * State reads give up sooner than the transport's 20 s: on 2026-12-03 no state page that took
-   * longer ever answered (mevblocker's waited 60 s), while every answered 256-call page took under 1 s.
+   * Every request gives up sooner than the transport's 20 s, and another endpoint answers sooner
+   * than a late one would. On the VPS, no state page that took longer ever answered (2026-12-03;
+   * mevblocker's waited 60 s) and every answered 256-call page took under 1 s. Head and log
+   * requests usually answered in 40–160 ms; a few answered after 7–32 s (2026-12-04).
    */
-  stateTimeoutMs?: number;
+  requestTimeoutMs?: number;
   /**
    * A request that failed on every endpoint, one of them by a timeout, 429 or transient error, waits
    * for the first cooldown to end (`cooldownBaseMs` if none is cooling), at most this long, and tries
@@ -96,7 +98,7 @@ const RETRY_KINDS: readonly RpcErrorKind[] = ["transient", "timeout", "rate-limi
 /** By time, not by request count: an endpoint sidelined by its failures gets no requests that would push them out. */
 const RECENT_STATE_FAILURES_MS = 10 * 60_000;
 
-type Attempt = { transportErrors: Set<RpcError>; successfulRequests: number; role: RpcRole; timeoutMs?: number };
+type Attempt = { transportErrors: Set<RpcError>; successfulRequests: number; role: RpcRole };
 
 interface EndpointState {
   rpc: RpcEndpoint;
@@ -120,7 +122,7 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
     failuresBeforeCooldown = 3,
     cooldownBaseMs = 5_000,
     cooldownMaxMs = 300_000,
-    stateTimeoutMs = 5_000,
+    requestTimeoutMs = 5_000,
     retryWaitMaxMs = 30_000,
     now = Date.now,
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -172,7 +174,7 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
       state.requestsByMethod[method] = (state.requestsByMethod[method] ?? 0) + 1;
       const attempt = attempts.getStore();
       try {
-        const result = await (attempt?.timeoutMs === undefined ? send() : withDeadline(send(), attempt.timeoutMs, method));
+        const result = await withDeadline(send(), requestTimeoutMs, method);
         if (attempt) attempt.successfulRequests += 1;
         return result;
       } catch (error) {
@@ -224,10 +226,7 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
       for (const state of eligible) {
         if (visited.has(state.rpc.url)) continue;
         visited.add(state.rpc.url);
-        const attempt: Attempt = {
-          transportErrors: new Set<RpcError>(), successfulRequests: 0, role: selector.role,
-          timeoutMs: selector.role === "state" ? stateTimeoutMs : undefined,
-        };
+        const attempt: Attempt = { transportErrors: new Set<RpcError>(), successfulRequests: 0, role: selector.role };
         let result: T;
         try {
           result = await attempts.run(attempt, () => work(state.client, {

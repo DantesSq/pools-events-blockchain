@@ -39,7 +39,7 @@ maybe("v2 reserve snapshot — live", () => {
     const head = await pool.use({ role: "head" }, (client) => client.getBlock({ blockTag: "latest" }));
     const at = { number: head.number - 10n, hash: head.hash };
     const reads = [];
-    for (const exclude of [[], [ETHEREUM.rpcs[0]!.url]]) {
+    for (const exclude of [[], [ETHEREUM.rpcs.find(({ roles }) => roles.includes("state"))!.url]]) {
       reads.push(await readV2Reserves({ ...pool, use: (selector, work) => pool.use({ ...selector, exclude }, work) }, ETHEREUM, pairs as `0x${string}`[], at));
     }
 

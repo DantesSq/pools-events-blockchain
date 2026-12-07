@@ -7,7 +7,8 @@ import { RpcError } from "../errors";
 import { createRpcPool } from "../pool";
 import { createRateLimiter } from "../rate-limiter";
 
-const measured = (overrides: Partial<RpcCapabilities> = {}): RpcCapabilities => ({ ...ETHEREUM.rpcs[0]!.measured, ...overrides });
+const measured = (overrides: Partial<RpcCapabilities> = {}): RpcCapabilities =>
+  ({ ...ETHEREUM.rpcs.find(({ roles }) => roles.includes("logs"))!.measured, ...overrides });
 const rpc = (
   url: string,
   roles: RpcEndpoint["roles"],
@@ -23,7 +24,7 @@ const HANG = Symbol("hang");
  * Fake viem clients, one per URL. Each action sends ONE request through the pool's instrument —
  * exactly where the real transport calls it — and answers from a script (the last answer repeats).
  */
-function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options: { stateTimeoutMs?: number; retryWaitMaxMs?: number } = {}) {
+function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options: { requestTimeoutMs?: number; retryWaitMaxMs?: number } = {}) {
   const calls: { url: string; method: string }[] = [];
   const sleeps: number[] = [];
   const warnings: string[] = [];
@@ -54,7 +55,7 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options
     failuresBeforeCooldown: 3,
     cooldownBaseMs: 5_000,
     cooldownMaxMs: 20_000,
-    stateTimeoutMs: options.stateTimeoutMs,
+    requestTimeoutMs: options.requestTimeoutMs,
     // off unless a test is about it: a second round would change every other test's counts
     retryWaitMaxMs: options.retryWaitMaxMs ?? 0,
     now: () => clock,
@@ -296,20 +297,24 @@ describe("cooldowns", () => {
   });
 });
 
-describe("state reads", () => {
-  it("cut a request that does not answer at the state timeout and read the page from the next endpoint", async () => {
-    const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [HANG], b: [7n] }, { stateTimeoutMs: 20 });
+describe("a request that does not answer", () => {
+  it("is cut at the timeout and read from the next endpoint", async () => {
+    const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [HANG], b: [7n] }, { requestTimeoutMs: 20 });
     expect(await t.state()).toBe(7n);
     expect(t.urls()).toEqual(["a", "b"]);
     expect(t.pool.stats()[0]!.errorsByKind).toEqual({ timeout: 1 });
   });
 
-  it("leave other roles to the transport's own timeout", async () => {
-    const t = harness([rpc("a", ["logs"])], { a: [HANG] }, { stateTimeoutMs: 20 });
-    const outcome = await Promise.race([t.logs().then(() => "answered", () => "failed"), Bun.sleep(100).then(() => "waiting")]);
-    expect(outcome).toBe("waiting");
+  it("is cut the same way for head and log requests", async () => {
+    const t = harness([rpc("a", ["head", "logs"]), rpc("b", ["head", "logs"])], { a: [HANG], b: [3n] }, { requestTimeoutMs: 20 });
+    expect(await t.head()).toBe(3n);
+    expect(await t.logs() as unknown).toBe(3n);
+    expect(t.urls()).toEqual(["a", "b", "a", "b"]);
+    expect(t.pool.stats()[0]!.errorsByKind).toEqual({ timeout: 2 });
   });
+});
 
+describe("state reads", () => {
   it("go first to the endpoint with the fewest failures in the last 10 minutes, though none was cooled down", async () => {
     const t = harness([rpc("a", ["state"]), rpc("b", ["state"])], { a: [down(), 1n], b: [2n] });
     expect(await t.state()).toBe(2n);

@@ -14,7 +14,7 @@ const request: LogRangeRequest = { streamId: "sync", shape: "dense-topic", event
 function harness(failAt?: number) {
   const ranges: { fromBlock: bigint; toBlock: bigint }[] = [];
   const pool = createRpcPool({
-    config: { ...ETHEREUM, rpcs: [{ url: "fake", roles: ["logs"], measured: { ...ETHEREUM.rpcs[0]!.measured, maxLogsRangeByDenseTopic: 2 } }] },
+    config: { ...ETHEREUM, rpcs: [{ url: "fake", roles: ["logs"], measured: { ...ETHEREUM.rpcs.find(({ roles }) => roles.includes("logs"))!.measured, maxLogsRangeByDenseTopic: 2 } }] },
     defaultMaxRequestsPerSecond: Infinity,
     createClient: (_url, instrument) => ({
       getLogs: (parameters: { fromBlock: bigint; toBlock: bigint }) => instrument("eth_getLogs", async () => {

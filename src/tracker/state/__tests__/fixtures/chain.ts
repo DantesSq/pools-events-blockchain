@@ -48,7 +48,7 @@ export function chainHarness(initial: BlockHeader[], options: { reorgDepth?: num
     ...ETHEREUM, reorgDepth: options.reorgDepth ?? 3,
     getLogs: { initialRange: options.range ?? 2, maxRange: options.range ?? 2, minUsefulRange: 1, tipByBlockHash: options.tipByBlockHash ?? false },
     rpcs: endpoints.map(({ url }) => ({ url, roles: ["head", "logs", "state"] as const, measured: {
-      ...ETHEREUM.rpcs[0]!.measured, maxLogsRangeByAddress: 100,
+      ...ETHEREUM.rpcs.find(({ roles }) => roles.includes("logs"))!.measured, maxLogsRangeByAddress: 100,
       maxMulticallCalls: options.maxMulticallCalls === null ? undefined : options.maxMulticallCalls ?? 500,
     } })),
   };

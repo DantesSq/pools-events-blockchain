@@ -240,11 +240,13 @@ initialized tick inside its band (a full-range position) is quoted too.
 Contract reads at a block go through `providers/multicall.ts`: one `eth_call` per page, sized by
 the endpoint's measured `maxMulticallCalls` (256 when unmeasured). A refused request is the
 endpoint's failure and the page is read from another endpoint; only a call the contract itself
-fails is reported as a failed pool. A state read is given up after 5 s, not the transport's 20 s
-(no slower page ever answered when measured) (D48). State reads take turns among the endpoints
-with no failure in the last 10 minutes; those with failures follow, fewest first, so one that often
-fails, but never three times in a row, stops being asked without being cooled down (D49). When only
-one endpoint is clean it still takes every page. Logs keep the config's order. A request that failed
+fails is reported as a failed pool. Every request is given up after 5 s, not the transport's 20 s:
+no slower state page ever answered when measured, and a head or log request that answers late (7–32
+s when measured) is answered sooner by another endpoint (D48, D50). State reads take turns among the
+endpoints with no failure in the last 10 minutes; those with failures follow, fewest first, so one
+that often fails, but never three times in a row, stops being asked without being cooled down (D49).
+When only one endpoint is clean it still takes every page. Head and logs keep the config's order,
+set from measured latency (D50). A request that failed
 on every endpoint, one of them by a timeout, 429 or transient error, waits for the first cooldown to
 end (at most 30 s) and tries them all once more before the error reaches the caller; a block no
 endpoint has, or a page every endpoint answers wrongly, goes straight back (D49).
