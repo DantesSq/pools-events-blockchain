@@ -1062,10 +1062,19 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
     (compute units) and drpc 319 (429), so their comparisons cover fewer blocks; a failed shared
     read is tried again by the next reader, as each reader's own read was before.
 - **Left for ETH** (agreed 2026-12-08), in this order: fewer requests (above); a watcher for every
-  chain (below, built offline); the replica client importable as it is by the user's own consumer
-  (the spread bot is the user's); the day-long check of the head-moved errors and the RSS peak, any
-  time; then the connectors (Parked, D33), before any new chain. Later: no time budget on the unit
-  (`--max-seconds` optional; today the 2,000,000 s budget restarts it about every 23 days).
+  chain (below, installed); the replica client importable as it is by the user's own consumer (the
+  spread bot is the user's; below, done); the day-long check of the head-moved errors and the RSS
+  peak, any time; then the connectors (Parked, D33), before any new chain. Later: no time budget on
+  the unit (`--max-seconds` optional; today the 2,000,000 s budget restarts it about every 23 days).
+- **The client for the user's bot** (D57, 2026-12-09). The bot imports `src/redis/client/index.ts`
+  by path from a checkout of this repository (the user's choice, over copying the files or a
+  bundle), so it always matches the tracker beside it. The quote's math reached viem and the `@/`
+  alias through two files: the v2 fee and minimum-liquidity constants now sit in
+  `pools/v2/core/constants.ts`, and `V4TickLiquidity` in `pools/v4/core/tick-walk.ts`, both
+  re-exported where they were. A test walks every import the entry reaches, `import type`
+  included, and fails on any that is not relative. Checked from a project outside the repository:
+  it runs on Bun, and it type-checks with `moduleResolution` `bundler` and a runtime's globals;
+  Node's `nodenext` would need file extensions on the imports.
 - **The watcher** (D56, built 2026-12-08, offline). Telegram alerts after 2 minutes, the user's
   choice; the user makes the bot and keeps its token and chat id in `/etc/dex-v3-watcher.env`.
   - `src/watcher/main.ts <CHAIN>...`, its own unit (`dex-v3-watcher`), checking every 15 s. It
@@ -1088,6 +1097,11 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
   - To check on the VPS: the start message arrives with three streams and discovery about 33 blocks
     behind; then the tracker stopped for about 4 minutes (the user's choice) gives one `ALERT`
     message about 2 minutes after the stop and one `OK` message after the start.
+  - Installed on the VPS (2026-12-08). Forced test: tracker stopped 23:50:46; one `ALERT` for v2, v3
+    and v4 at 23:52:48 ("nothing published for 2m 08s", counted from the last publish); no
+    discovery `ALERT`; started 23:54:54, restored at its checkpoint, publishing from 23:55:23; `OK`
+    for v2 and v4 at 23:55:33 and for v3 at 23:55:48, in a second message, as v3's first step
+    after a start ends later. The hour after it: to report.
 - **Running it for good on the VPS** (decided 2026-12-07).
   - Two systemd units, kept in the repo (`deploy/systemd/`, installed by copying; `deploy/README.md`):
     `dex-v3-redis` (Redis on `127.0.0.1:6381`, no persistence, `noeviction`) and `dex-v3-tracker`
@@ -1230,6 +1244,7 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D54 | Head discovery reads a v2 factory's `allPairsLength` (one multicall at the page's end) once 128 blocks (`PAIR_COUNT_EVERY_BLOCKS`) have passed since its count last matched the registry, not on every run (the user's choice, 2026-12-08); at start and after a failed check on every run until it matches, counted from that match, not from block numbers, so a cycle of two blocks cannot skip it. Between reads a page with `PairCreated` logs still checks their counts against the registry's, which catches a missed pair at the next one; a missed pair with none after it shows at the next read. Updates D30's per-block count | `src/tracker/discovery/head.ts` |
 | D55 | One `getLogs` per block for every reader of the runner (the user's choice, 2026-12-08): `BlockLogs`, shared by the state pollers', the tip's and discovery's `JournalLogSource`, reads a journaled block once by hash, by topic alone, with every event any reader has asked for, and gives each reader what its own filter (events, addresses) would; the copy is kept by block hash while the head journal holds the block, so discovery takes its pin's page from the copy made when that block was the head instead of reading it again at 32 confirmations (the user's choice). A reader whose events a copy lacks, as on a reader's first request after a start, reads the block again with them added; a failed read is not kept; a filter a copy cannot answer (no event, indexed arguments, an empty address list) reads for itself. Range pages, and so gap replays, stay each reader's own. Page validation against the journal moves to `logs/journal-page.ts` for both. Updates D44's "each family keeps its own state log query" for blocks read by hash | `src/tracker/logs/block-logs.ts`, `src/tracker/logs/journal-page.ts`, `src/tracker/logs/journal-source.ts`, `src/tracker/state/poll.ts`, `src/tracker/v{2,3,4}/workflow/workflow.ts`, `src/main.ts` |
 | D56 | A watcher apart from the tracker, alerting to Telegram (the user's choice, 2026-12-08). Every 15 s it reads each chain's head records (`MGET` only) and discovery's coverage (read-only database), and tells a problem once it has lasted 2 minutes: a stream with nothing published or with a block 2 minutes old, discovery more than `discoveryConfirmations` + 10 blocks behind the newest head, Redis or the database unreadable. The expected streams come from the config, named as the streams name themselves; a source it cannot read keeps its last reading. One plain-text message per chain per check, reminders every 30 minutes, a start message and a daily one at 09:00 UTC; a message is retried until Telegram answers `ok`. The token stays in an `EnvironmentFile` outside the repository | `src/watcher/`, `deploy/systemd/dex-v3-watcher.service`, `src/redis/publisher.ts` (`streamIdOf` exported), `src/tracker/discovery/head.ts` (`coverageEnd` exported) |
+| D57 | The user's bot imports the Redis client by path from a checkout of this repository (the user's choice, 2026-12-09): `src/redis/client/index.ts` exports the contract, `DexV3Replica` and `quoteExactInput`, and everything it reaches imports only relative paths (no viem, Bun, Node or `@/` alias), held by a test that walks the imports, `import type` included. The v2 constants and `V4TickLiquidity` move out of the files that import viem, re-exported where they were | `src/redis/client/index.ts`, `src/redis/__tests__/client-closure.test.ts`, `src/pools/v2/core/constants.ts`, `src/pools/v2/core/{abi,cpmm-math}.ts`, `src/pools/v4/core/{tick-walk,types}.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).

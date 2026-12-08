@@ -251,9 +251,34 @@ it; it imports nothing, so a consumer copies it.
   and alerts to Telegram when a stream goes quiet or stuck, or discovery stops, for 2 minutes
   (`deploy/README.md`).
 
-The reader, `src/redis/client/`, is what a consumer copies: it imports only relative paths and
-nothing of Bun, and takes Redis as one `send(command, args)` function (Bun's client here, ioredis in
-`dex-cex-arb`). `DexV3Replica` reads everything in the contract's order, then follows the changes
+The client, `src/redis/client/index.ts`, is what a consumer imports, by path from a checkout of this
+repository, so it is always the version the tracker beside it runs (the user's choice, 2026-12-09). It
+exports the contract, `DexV3Replica` and `quoteExactInput`. Everything it reaches, 12 files of
+`src/redis/` and `src/pools/v{2,3,4}/core/`, imports only relative paths: no viem, nothing of Bun or
+Node, no `@/` alias, which `src/redis/__tests__/client-closure.test.ts` holds to.
+- It runs as TypeScript source on Bun, or on Node 17+ through tsx. A consumer that type-checks it
+  needs `moduleResolution` `bundler`, since the imports have no file extensions, and a runtime's
+  globals (`structuredClone`).
+- It only reads Redis. It takes Redis as one `send(command, args)` function: Bun's `client.send`, or
+  ioredis's `(name, args) => redis.call(name, ...args)`. Give it a connection of its own, since
+  `XREAD BLOCK` holds the connection while it waits.
+
+  ```ts
+  import { RedisClient } from "bun";
+  import { DexV3Replica, quoteExactInput } from "/root/pools-events-blockchain/src/redis/client";
+
+  const redis = new RedisClient("redis://127.0.0.1:6381");
+  const replica = new DexV3Replica((command, args) => redis.send(command, args), "ETH");
+  while (true) {
+    await replica.update();
+    for (const stream of replica.streamIds()) {
+      if (!replica.usable(stream)) continue;
+      for (const pool of replica.pools(stream).values()) quoteExactInput(pool, pool.token0.address, 10n ** 18n);
+    }
+  }
+  ```
+
+`DexV3Replica` reads everything in the contract's order, then follows the changes
 stream one entry at a time; it reads everything again on a `reset`, a new epoch or a missing `seq`,
 and reads the heads again after each wait of at most `blockMs`. A stream is `usable` while its head
 stood at the last read, names the epoch and is younger than 60 s. `quoteExactInput(record, tokenIn,

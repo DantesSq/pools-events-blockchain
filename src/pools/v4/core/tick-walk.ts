@@ -1,6 +1,12 @@
 import { computeSwapStep, effectiveSwapFee, MAX_SWAP_FEE } from "./swap-math";
 import { getSqrtRatioAtTick, MAX_SQRT_RATIO, MAX_TICK, MIN_SQRT_RATIO, MIN_TICK } from "./tick-math";
-import type { V4TickLiquidity } from "./types";
+
+/** An initialized tick with its net liquidity delta — the walker's unit. */
+export interface V4TickLiquidity {
+  tick: number;
+  /** signed: negative when crossing the tick left-to-right removes liquidity */
+  liquidityNet: bigint;
+}
 
 /**
  * Exact swap simulation across tick boundaries — v4-core `Pool.swap`'s loop, offline.

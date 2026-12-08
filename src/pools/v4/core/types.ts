@@ -1,6 +1,8 @@
 import type { Address } from "viem";
 import type { NormalizedChain } from "@/types/chains";
 import type { SubgraphRef } from "@/types/subgraph";
+// the walker's own, so the walk, which the Redis client quotes with, needs nothing of this file
+import type { V4TickLiquidity } from "./tick-walk";
 
 /**
  * V4 family types — the vocabulary `protocols/`, `resolve/`, `reader/` and `cache/` share.
@@ -110,12 +112,7 @@ export interface V4PoolState {
 
 type Hex = `0x${string}`;
 
-/** An initialized tick with its net liquidity delta — the walker's unit. */
-export interface V4TickLiquidity {
-  tick: number;
-  /** signed: negative when crossing the tick left-to-right removes liquidity */
-  liquidityNet: bigint;
-}
+export type { V4TickLiquidity };
 
 /**
  * The per-pool quote state read from StateView at one block.

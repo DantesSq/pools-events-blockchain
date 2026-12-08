@@ -1,4 +1,4 @@
-import { FEE_DENOMINATOR, MINIMUM_LIQUIDITY } from "./abi";
+import { FEE_DENOMINATOR, MINIMUM_LIQUIDITY } from "./constants";
 
 /**
  * The constant-product curve, `x·y = k`, in exact BigInt.
