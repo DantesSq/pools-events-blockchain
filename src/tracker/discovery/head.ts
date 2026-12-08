@@ -184,7 +184,7 @@ export class HeadDiscovery {
 }
 
 /** The end of the coverage that starts at the deploy block; one block before it when there is none. */
-function coverageEnd(db: TrackerDb, deployment: DiscoveryDeployment): bigint {
+export function coverageEnd(db: TrackerDb, deployment: DiscoveryDeployment): bigint {
   const prefix = getCoverage(db, discoveryStreamId(deployment.target)).find((range) => range.from <= deployment.deployBlock);
   return prefix ? prefix.to : deployment.deployBlock - 1n;
 }

@@ -243,8 +243,8 @@ export class RedisPublisher {
   }
 }
 
-/** v4's stream is named by its PoolManager; v2's and v3's is the family itself */
-function streamIdOf(scope: StreamScope): StreamId {
+/** v4's stream is named by its PoolManager; v2's and v3's is the family itself. The watcher names the streams it expects with it. */
+export function streamIdOf(scope: StreamScope): StreamId {
   return scope.family === "v4" ? `v4:${scope.stream}` : scope.family;
 }
 

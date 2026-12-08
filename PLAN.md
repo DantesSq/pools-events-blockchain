@@ -1025,6 +1025,15 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
     reuses the copy made at the head (the user's choice), so both of its groups read for free;
     range pages stay each reader's own. Expected `getLogs` about 6.1 → 1.2, about 4 requests per
     block in all.
+  - Deployed together (2026-12-08, one hour from 19:50 VPS time), against the second D53 hour:
+    0 failed cycles, ALERT lines or stops. Per block `getLogs` 6.12 → 1.11, `getBlockByNumber`
+    2.51 → 2.30, `eth_call` 1.24 → 0.24. Discovery's `run` 774 → 17 ms and `tip` 152 → 2 ms on
+    average after start-up. Block ages v2 / v4 / v3 5,167 / 6,131 / 6,440 → 4,829 / 5,446 /
+    5,638 ms on average. CPU 16.8% → 12.5% of one core (start-up included); head-moved errors
+    30 → 9. RSS 362 → 326 MB, but a peak of 504 MB in the metrics (577 MB in 15 s samples) against
+    401 before: to watch over a day. New pools counted apart from the shared read, from mevblocker
+    over the pins 26,587,335–26,587,634: 1 v2 (uniswap) and 14 v4 on chain, the same 15 in the
+    registry with the same ids and blocks.
   - What reuse gives up: discovery no longer reads a block again at 32 confirmations, so a log
     missing from the one read at the head is missing for the state, the tip and the registry
     alike. v2 keeps the pair count as a cross-check; v3 and v4 creations rest on that one read.
@@ -1053,11 +1062,32 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
     (compute units) and drpc 319 (429), so their comparisons cover fewer blocks; a failed shared
     read is tried again by the next reader, as each reader's own read was before.
 - **Left for ETH** (agreed 2026-12-08), in this order: fewer requests (above); a watcher for every
-  chain that alerts when a head record is missing or discovery is `waiting` (channel and thresholds
-  to settle); the replica client importable as it is by the user's own consumer (the spread bot is
-  the user's); the day-long check of the head-moved errors, any time; then the connectors (Parked,
-  D33), before any new chain. Later: no time budget on the unit (`--max-seconds` optional; today the
-  2,000,000 s budget restarts it about every 23 days).
+  chain (below, built offline); the replica client importable as it is by the user's own consumer
+  (the spread bot is the user's); the day-long check of the head-moved errors and the RSS peak, any
+  time; then the connectors (Parked, D33), before any new chain. Later: no time budget on the unit
+  (`--max-seconds` optional; today the 2,000,000 s budget restarts it about every 23 days).
+- **The watcher** (D56, built 2026-12-08, offline). Telegram alerts after 2 minutes, the user's
+  choice; the user makes the bot and keeps its token and chat id in `/etc/dex-v3-watcher.env`.
+  - `src/watcher/main.ts <CHAIN>...`, its own unit (`dex-v3-watcher`), checking every 15 s. It
+    reads the head records (`MGET` on a client of its own, never a `PublishConnection`, which would
+    start an epoch) and discovery's coverage (the database opened read-only and closed on every
+    check). It writes to neither.
+  - Streams are expected from the chain's config, named through `normalizeStreamScope` and the
+    publisher's `streamIdOf`. A test runs the real publisher, which caught that the v4 key holds
+    the PoolManager in lower case.
+  - Told after 2 minutes: nothing published, counted from the last record seen; a block 2 minutes
+    old, since a head that does not move is rewritten every 30 s; discovery more than
+    confirmations + 10 blocks behind the newest head; Redis, the database or a check of its own
+    failing. A source it cannot read keeps its last reading, so nothing is taken as recovered
+    meanwhile.
+  - One message per chain per check with news (`ALERT`, `OK`, `STILL` every 30 minutes), a start
+    message, and a daily one at 09:00 UTC (the user's defaults, 2026-12-08). Messages are plain
+    text with no error details, and leave the outbox only once Telegram answers `ok`.
+  - Not covered: the block-age limit and the discovery slack are fixed for ETH, and become per-chain
+    settings with the next chain. A tracker restart shorter than 2 minutes is not told.
+  - To check on the VPS: the start message arrives with three streams and discovery about 33 blocks
+    behind; then the tracker stopped for about 4 minutes (the user's choice) gives one `ALERT`
+    message about 2 minutes after the stop and one `OK` message after the start.
 - **Running it for good on the VPS** (decided 2026-12-07).
   - Two systemd units, kept in the repo (`deploy/systemd/`, installed by copying; `deploy/README.md`):
     `dex-v3-redis` (Redis on `127.0.0.1:6381`, no persistence, `noeviction`) and `dex-v3-tracker`
@@ -1199,6 +1229,7 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D53 | New pools from their creation (D19 without the connectors' candidate index): after each discovery run, `TipPools` reads the creation logs of the blocks after discovery's coverage up to the head, through discovery's own log source (a block or two by hash, a longer span as one range page), for the deployments discovery has covered to within `TIP_LAG_BLOCKS` (4) of its pin, from the lowest of their coverage ends, so the registry and the tip meet without a gap (first deployed reading only deployments covered to the pin: discovery trails its pin by a block after any cycle with two new blocks, so the tip read nothing after start). The pools are held in memory only and selection offers registry ∪ held, so a pool between listed tokens is admitted on the next step by the usual snapshot at the stream's cursor, which has reached the head they were read at. A held pool whose block no longer matches the head journal is offered no more, and is let go once discovery covers its block. A deployment whose page holds a rejected log is skipped at the tip; discovery withholds it at its pin as before; a page from an address not asked for, or one that does not cover its blocks, stops the runner as it does discovery. The Redis publisher takes a pool's facts from the tip too while the registry does not hold it (one pool id has one set of facts), and a pool whose facts it does not know yet, as after a restart before the tip is read, is tried again at the next publish rather than left out until its state changes (the user's choice, 2026-12-08). Checkpoints and restores need no registry row. Not with `--discovery-only`. No migration, no chain-file change. Updates D33 (new pairs are no longer parked) and D51's "32 blocks after its creation" | `src/tracker/discovery/tip-pools.ts`, `src/tracker/state/registry-pools.ts`, `src/tracker/db/repositories/pools.ts`, `src/redis/publisher.ts`, `src/tracker/v{2,3,4}/workflow/workflow.ts`, `src/main.ts` |
 | D54 | Head discovery reads a v2 factory's `allPairsLength` (one multicall at the page's end) once 128 blocks (`PAIR_COUNT_EVERY_BLOCKS`) have passed since its count last matched the registry, not on every run (the user's choice, 2026-12-08); at start and after a failed check on every run until it matches, counted from that match, not from block numbers, so a cycle of two blocks cannot skip it. Between reads a page with `PairCreated` logs still checks their counts against the registry's, which catches a missed pair at the next one; a missed pair with none after it shows at the next read. Updates D30's per-block count | `src/tracker/discovery/head.ts` |
 | D55 | One `getLogs` per block for every reader of the runner (the user's choice, 2026-12-08): `BlockLogs`, shared by the state pollers', the tip's and discovery's `JournalLogSource`, reads a journaled block once by hash, by topic alone, with every event any reader has asked for, and gives each reader what its own filter (events, addresses) would; the copy is kept by block hash while the head journal holds the block, so discovery takes its pin's page from the copy made when that block was the head instead of reading it again at 32 confirmations (the user's choice). A reader whose events a copy lacks, as on a reader's first request after a start, reads the block again with them added; a failed read is not kept; a filter a copy cannot answer (no event, indexed arguments, an empty address list) reads for itself. Range pages, and so gap replays, stay each reader's own. Page validation against the journal moves to `logs/journal-page.ts` for both. Updates D44's "each family keeps its own state log query" for blocks read by hash | `src/tracker/logs/block-logs.ts`, `src/tracker/logs/journal-page.ts`, `src/tracker/logs/journal-source.ts`, `src/tracker/state/poll.ts`, `src/tracker/v{2,3,4}/workflow/workflow.ts`, `src/main.ts` |
+| D56 | A watcher apart from the tracker, alerting to Telegram (the user's choice, 2026-12-08). Every 15 s it reads each chain's head records (`MGET` only) and discovery's coverage (read-only database), and tells a problem once it has lasted 2 minutes: a stream with nothing published or with a block 2 minutes old, discovery more than `discoveryConfirmations` + 10 blocks behind the newest head, Redis or the database unreadable. The expected streams come from the config, named as the streams name themselves; a source it cannot read keeps its last reading. One plain-text message per chain per check, reminders every 30 minutes, a start message and a daily one at 09:00 UTC; a message is retried until Telegram answers `ok`. The token stays in an `EnvironmentFile` outside the repository | `src/watcher/`, `deploy/systemd/dex-v3-watcher.service`, `src/redis/publisher.ts` (`streamIdOf` exported), `src/tracker/discovery/head.ts` (`coverageEnd` exported) |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).

@@ -1,0 +1,20 @@
+# The watcher: Telegram alerts when the tracker's streams go quiet or discovery stops (deploy/README.md).
+# It reads Redis 6381 and data/ETH.db and writes to neither.
+[Unit]
+Description=dex-v3 watcher, ETH, alerting to Telegram
+Wants=network-online.target
+After=network-online.target dex-v3-redis.service
+
+[Service]
+WorkingDirectory=/root/pools-events-blockchain
+Environment=PATH=/root/.bun/bin:/usr/local/bin:/usr/bin:/bin
+# TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID: made by hand, mode 600, never in the repository
+EnvironmentFile=/etc/dex-v3-watcher.env
+ExecStart=/usr/bin/env bun --no-env-file src/watcher/main.ts ETH
+# every start sends a message, so a restart loop shows in the chat once a minute
+Restart=always
+RestartSec=60
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

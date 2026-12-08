@@ -247,6 +247,9 @@ it; it imports nothing, so a consumer copies it.
 - A clean stop withdraws the heads; after a crash they expire in 60 s.
 - Metrics: streams `redis:<stream>` with `publish` (ms of one write) and `block-age` (from the block's
   own time to its write). The report lists epoch, failures and records under `published`.
+- The watcher (`src/watcher/`, D56) reads these head records and discovery's coverage from outside,
+  and alerts to Telegram when a stream goes quiet or stuck, or discovery stops, for 2 minutes
+  (`deploy/README.md`).
 
 The reader, `src/redis/client/`, is what a consumer copies: it imports only relative paths and
 nothing of Bun, and takes Redis as one `send(command, args)` function (Bun's client here, ioredis in

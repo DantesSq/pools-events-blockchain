@@ -1,11 +1,13 @@
 # Running the tracker on the VPS
 
-Two systemd units keep the ETH tracker running, as root, from `/root/pools-events-blockchain`:
+Three systemd units keep the ETH tracker running and watched, as root, from
+`/root/pools-events-blockchain`:
 
 - `dex-v3-redis`: Redis on `127.0.0.1:6381` for the `dex:v3:*` contract, with no persistence and
   `noeviction`. 6379 and 6380 belong to other projects; never write to them.
 - `dex-v3-tracker`: `src/main.ts ETH --cex-targets --publish`. A failure, or the time budget about
   every 23 days, restarts it 30 s later.
+- `dex-v3-watcher`: `src/watcher/main.ts ETH`, which sends Telegram alerts (see "The watcher").
 
 ## Install or update
 
@@ -23,7 +25,8 @@ Before the first start, nothing else may hold the port or the database:
 - shut down a Redis started by hand on 6381 (`redis-cli -p 6381 SHUTDOWN NOSAVE`);
 - stop any tracker process (`pgrep -af src/main.ts`).
 
-After a code change, run `git pull && systemctl restart dex-v3-tracker`.
+After a code change, run `git pull && systemctl restart dex-v3-tracker dex-v3-watcher`. The watcher
+reads the chain's deployments when it starts, so it is restarted with the tracker.
 
 A change that adds a database migration (`src/tracker/db/migrations/`) needs one run by hand with
 `--migrate` first: the unit does not pass it, and the tracker refuses to start while one is pending.
@@ -50,3 +53,41 @@ systemctl start dex-v3-tracker
   ```
   for k in $(redis-cli -p 6381 --scan --pattern 'dex:v3:head:ETH:*'); do echo "$k $(redis-cli -p 6381 GET $k) ttl=$(redis-cli -p 6381 PTTL $k)"; done; date +%s%3N
   ```
+
+## The watcher
+
+`src/watcher/main.ts <CHAIN>...` checks every 15 s from outside the tracker. It reads the head
+records in Redis (`MGET` only) and discovery's coverage in `data/<CHAIN>.db`, opened read-only. It
+writes to neither. The streams it expects come from the chain's config, so a stopped tracker shows
+as streams missing, not as nothing to check.
+
+A problem is told once it has lasted 2 minutes:
+
+- a stream with nothing published for 2 minutes, counted from its last record;
+- a stream whose block is 2 minutes old. The tracker rewrites a head that does not move every
+  30 s, so only the block's own time shows a stuck view;
+- a discovery deployment more than `discoveryConfirmations` + 10 blocks behind the newest head:
+  a withheld page (`incomplete`) or one too far behind to read (`waiting`);
+- Redis not answering, the database not readable, or a check of the watcher's own failing.
+
+Each chain's news goes in one message: `ALERT` lines, `OK` lines when a problem is gone, and
+`STILL` lines every 30 minutes while one lasts. The watcher also sends a message when it starts,
+and a "still watching" message every day at 09:00 UTC, so a watcher that has stopped is noticed.
+Messages are plain text and hold only chains, streams, blocks and durations. Error details go to
+the journal only.
+
+Telegram's bot token and chat id are kept in a file outside the repository, which the unit reads.
+Make it by hand once:
+
+```
+install -m 600 /dev/null /etc/dex-v3-watcher.env
+# then put in it, with your editor:
+#   TELEGRAM_BOT_TOKEN=...
+#   TELEGRAM_CHAT_ID=...
+install -m 644 deploy/systemd/dex-v3-watcher.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now dex-v3-watcher
+```
+
+Logs: `journalctl -u dex-v3-watcher -f`, with each message sent and each failure to read or send. A
+message Telegram did not take is sent again at the next check, up to 50 kept.
