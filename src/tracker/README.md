@@ -16,6 +16,9 @@ The F7 run (`data/f7-tip-mode.*`) measured both modes for 150 blocks: no silent 
 way, and hash mode costs one request per block where the paired range check costs two.
 State streams read every journaled block by hash. Discovery, 32 blocks behind the head, sets
 `maxBlocksByHash: 2`: a cycle's one or two new blocks go by hash, a longer catch-up by one range page.
+Discovery takes one page a run and a page read by hash is one block, so after a cycle with two new
+blocks it trails its pin by a block until a longer span goes by range; with a head polled on the
+slots that can last for good (seen on the VPS, 2026-12-08). The tip read starts from its coverage (D53).
 A page read by hash needs no further check. A range page is pinned to block numbers, so the state
 poller re-reads its end header and the head before applying it. When no endpoint knows a journaled
 hash (the block was orphaned after the head poll, or has not reached them), the page fails as

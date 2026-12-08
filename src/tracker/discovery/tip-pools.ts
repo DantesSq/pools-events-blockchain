@@ -10,14 +10,22 @@ import { discoveryDeployments, type DiscoveryDeployment } from "./targets";
 import type { RegistryRecord } from "./types";
 
 const TIP_STREAM_ID = "discovery:tip";
+/**
+ * Discovery's coverage trails its pin by a block from any cycle with two new blocks on (its
+ * by-hash page holds only the first), more after a shortened page; a deployment further behind is
+ * catching up through discovery's own pages.
+ */
+const TIP_LAG_BLOCKS = 4n;
 
 type HeldPool = { record: RegistryRecord; blockHash: Hash };
+type CoverageEnds = ReadonlyMap<string, bigint>;
 
 /**
- * Pools created after head discovery's pin, read at the head and held in memory only, until
- * discovery commits them to the registry `discoveryConfirmations` blocks later (D53): selection
- * offers them meanwhile, so a new pool is tracked about one cycle after its creation. Only the
- * deployments discovery has caught up are read, so the registry and the tip meet without a gap.
+ * Pools created after head discovery's coverage, read at the head and held in memory only, until
+ * discovery commits them to the registry about `discoveryConfirmations` blocks later (D53):
+ * selection offers them meanwhile, so a new pool is tracked about one cycle after its creation.
+ * Only deployments covered to within `TIP_LAG_BLOCKS` of the pin are read, from the block after
+ * the lowest of their coverage ends, so the registry and the tip meet without a gap.
  */
 export class TipPools {
   private readonly logs: LogSource;
@@ -25,7 +33,7 @@ export class TipPools {
   private readonly deployments: readonly DiscoveryDeployment[];
   private readonly log: Pick<Console, "warn">;
   private held: HeldPool[] = [];
-  /** blocks after the pin already read, with the hash the journal gave them; none for a block older than the journal */
+  /** blocks after discovery's coverage already read, with the hash the journal gave them; none for a block older than the journal */
   private readonly read = new Map<bigint, Hash | undefined>();
   /** the sources the read blocks were read for: another set reads the tip again */
   private readFor = "";
@@ -53,46 +61,46 @@ export class TipPools {
 
   /**
    * After a discovery run: lets go of the pools it has committed and of those whose block left the
-   * chain, then reads the blocks after its pin not read yet, up to the head. Returns how many pools
-   * it newly holds.
+   * chain, then reads the blocks after its coverage not read yet, up to the head. Returns how many
+   * pools it newly holds.
    */
   async update(discovered: HeadDiscoveryResult): Promise<number> {
     const journal = this.tracker.headers();
-    const pin = discovered.pin.number;
-    const coveredTo = new Map(discovered.deployments.map(({ family, sourceAddress, coveredTo }) => [`${family}:${sourceAddress}`, coveredTo]));
+    const ends: CoverageEnds = new Map(discovered.deployments.map(({ family, sourceAddress, coveredTo }) => [`${family}:${sourceAddress}`, coveredTo]));
     this.held = this.held.filter(({ record, blockHash }) =>
-      record.createdBlock! > (coveredTo.get(`${record.family}:${record.sourceAddress}`) ?? -1n) && onChain(journal, record.createdBlock!, blockHash));
+      record.createdBlock! > coverageEnd(ends, record) && onChain(journal, record.createdBlock!, blockHash));
 
-    const caughtUp = this.deployments.filter(({ target }) => (coveredTo.get(`${target.family}:${target.sourceAddress}`) ?? -1n) >= pin);
+    const caughtUp = this.deployments.filter(({ target }) => coverageEnd(ends, target) >= discovered.pin.number - TIP_LAG_BLOCKS);
     const readFor = caughtUp.map(({ target }) => target.sourceAddress).sort().join(",");
     if (readFor !== this.readFor) {
       this.read.clear();
       this.readFor = readFor;
     }
-    for (const [number, blockHash] of this.read) {
-      if (number <= pin || (blockHash !== undefined && !onChain(journal, number, blockHash))) this.read.delete(number);
-    }
     const head = journal.at(-1);
     if (!head || caughtUp.length === 0) return 0;
 
+    const start = caughtUp.map(({ target }) => coverageEnd(ends, target)).reduce((min, end) => end < min ? end : min) + 1n;
+    for (const [number, blockHash] of this.read) {
+      if (number < start || (blockHash !== undefined && !onChain(journal, number, blockHash))) this.read.delete(number);
+    }
     const hashes = new Map(journal.map((header) => [header.number, header.hash]));
     const events = new Map<string, AbiEvent>();
     for (const { creationEvent } of caughtUp) events.set(toEventSelector(creationEvent.event), creationEvent.event);
-    let from = pin + 1n;
+    let from = start;
     while (this.read.has(from)) from++;
     let added = 0;
     while (from <= head.number) {
       const page = await this.logs.page({ streamId: TIP_STREAM_ID, shape: "address", address: caughtUp.map(({ target }) => target.sourceAddress),
         events: [...events.values()], strict: false, fromBlock: from, toBlock: head.number });
       if (page.from !== from || page.to < page.from || page.to > head.number) throw new Error("Tip discovery page does not cover the requested blocks");
-      added += this.hold(caughtUp, page);
+      added += this.hold(caughtUp, ends, page);
       for (let number = page.from; number <= page.to; number++) this.read.set(number, hashes.get(number));
       from = page.to + 1n;
     }
     return added;
   }
 
-  private hold(deployments: readonly DiscoveryDeployment[], page: LogPage): number {
+  private hold(deployments: readonly DiscoveryDeployment[], ends: CoverageEnds, page: LogPage): number {
     const routed = new Map<string, CreationLog[]>(deployments.map(({ target }) => [target.sourceAddress, []]));
     for (const entry of page.logs) {
       const bucket = routed.get(normalizeAddress(entry.address));
@@ -108,7 +116,10 @@ export class TipPools {
       if (rejected > 0) continue;
       const records = decoded.map(({ record }) => record);
       validateLogPage({ records, rejected: 0, cursor: range.to.toString(), range }, deployment.target, range);
+      const end = coverageEnd(ends, deployment.target);
       for (const record of records) {
+        // the read starts after the deployment furthest behind: the others' pools up to their own ends are in the registry already
+        if (record.createdBlock! <= end) continue;
         if (this.held.some((held) => held.record.sourceAddress === record.sourceAddress && held.record.poolId === record.poolId)) continue;
         this.held.push({ record, blockHash: blockHashes.get(record.createdBlock!)! });
         added++;
@@ -116,6 +127,11 @@ export class TipPools {
     }
     return added;
   }
+}
+
+/** The last block discovery has covered for a deployment; -1 for one the run did not report. */
+function coverageEnd(ends: CoverageEnds, target: Pick<RegistryRecord, "family" | "sourceAddress">): bigint {
+  return ends.get(`${target.family}:${target.sourceAddress}`) ?? -1n;
 }
 
 /** A block older than the journal is past any reorg the head tracker follows. */

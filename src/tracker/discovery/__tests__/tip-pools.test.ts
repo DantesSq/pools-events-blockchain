@@ -96,15 +96,28 @@ describe("pools created after discovery's pin", () => {
     expect(tip.pools("v4").map(({ createdBlock, fee }) => [createdBlock, fee])).toEqual([[pin + 31n, 3000]]);
   });
 
-  it("reads nothing while no deployment is caught up", async () => {
+  it("reads from discovery's coverage while it trails the pin, holding only what discovery has not covered", async () => {
+    // discovery reads one block by hash where a cycle brought two, and stays a block behind its pin from then on
+    const { world, chain, tip } = setup([pairLog({ blockNumber: pin }), initializeLog({ blockNumber: pin })]);
+    expect(await tip.update(discovered(pin, [[v2, pin - 1n], [v4, pin]]))).toBe(1);
+    expect(created(tip.pools("v2"))).toEqual([pin]);
+    expect(tip.pools("v4")).toEqual([]);
+    chain.headers = journal(pin + 33n);
+    expect(await tip.update(discovered(pin + 1n, [[v2, pin], [v4, pin + 1n]]))).toBe(0);
+    expect(world.requests.map(({ fromBlock, toBlock }) => [fromBlock, toBlock])).toEqual([[pin, pin + 32n], [pin + 33n, pin + 33n]]);
+    // committed by discovery now
+    expect(tip.pools("v2")).toEqual([]);
+  });
+
+  it("reads nothing while no deployment is within a few blocks of the pin", async () => {
     const { world, tip } = setup([pairLog({ blockNumber: pin + 31n })]);
-    expect(await tip.update(discovered(pin, [[v2, pin - 1n], [v3, pin - 10n]]))).toBe(0);
+    expect(await tip.update(discovered(pin, [[v2, pin - 5n], [v3, pin - 10n]]))).toBe(0);
     expect(world.requests).toEqual([]);
   });
 
   it("reads the tip again for a deployment that catches up", async () => {
     const { world, tip } = setup([pairLog({ blockNumber: pin + 31n }), initializeLog({ blockNumber: pin + 20n })]);
-    await tip.update(discovered(pin, [[v2, pin], [v4, pin - 1n]]));
+    await tip.update(discovered(pin, [[v2, pin], [v4, pin - 5n]]));
     expect(await tip.update(discovered(pin, [[v2, pin], [v4, pin]]))).toBe(1);
     expect(world.requests.map(({ fromBlock }) => fromBlock)).toEqual([pin + 1n, pin + 1n]);
     expect(created(tip.pools("v2"))).toEqual([pin + 31n]);
