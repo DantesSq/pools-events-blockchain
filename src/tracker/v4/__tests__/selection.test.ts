@@ -12,6 +12,7 @@ import { listPoolsByTokens, upsertPools } from "../../db/repositories/pools";
 import type { RegistryRecord } from "../../discovery/types";
 import { HeadTracker } from "../../logs/head-tracker";
 import { branch, chainHarness } from "../../state/__tests__/fixtures/chain";
+import { RegistryPools } from "../../state/registry-pools";
 import { createWhitelistManager } from "../../whitelist/manager";
 import { planRepairs } from "../../clmm/repairs";
 import { selectV4Eligible, updateTrackedV4Pools } from "../selection";
@@ -102,11 +103,12 @@ async function running(more: ReturnType<typeof wholeBinanceList> = { targets: []
   t.onLogs(() => []);
   t.onMulticall((query) => query.contracts.map((call) => success(held, call)));
   await poller.poll(); await poller.poll();
-  return { ...s, t, stream, poller, held };
+  // one for every update, as the workflow holds it
+  return { ...s, t, stream, poller, held, registry: new RegistryPools(s.db, { chain: "ETH", family: "v4" }) };
 }
 
 function update(x: Awaited<ReturnType<typeof running>>) {
-  return updateTrackedV4Pools({ db: x.db, pool: x.t.pool, deployment, whitelist: x.manager.effective(), stream: x.stream, poller: x.poller });
+  return updateTrackedV4Pools({ registry: x.registry, pool: x.t.pool, deployment, whitelist: x.manager.effective(), stream: x.stream, poller: x.poller });
 }
 
 describe("v4 tracking rule", () => {

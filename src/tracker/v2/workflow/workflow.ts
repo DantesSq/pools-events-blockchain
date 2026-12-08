@@ -9,6 +9,7 @@ import { isCheckpointDue } from "../../state/checkpoints/due";
 import { saveCheckpoint } from "../../state/checkpoints/save";
 import type { MembershipUpdate } from "../../state/plan-membership";
 import type { PollResult } from "../../state/poll";
+import { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { updateTrackedPairs } from "../selection";
 import { createV2Poller, createV2Stream, encodeV2State, type V2Poller, type V2Stream } from "../state";
@@ -38,6 +39,7 @@ export type V2WorkflowOptions = {
 export class V2Workflow {
   private readonly options: V2WorkflowOptions;
   private readonly checkpointEvery: bigint;
+  private readonly registry: RegistryPools;
   private tracked: Tracked | undefined;
   private lastSaved: Readonly<BlockRef> | undefined;
   private stepping = false;
@@ -47,6 +49,7 @@ export class V2Workflow {
     if (interval === undefined || !Number.isSafeInteger(interval) || interval < 1) throw new Error("Invalid checkpoint interval");
     this.options = options;
     this.checkpointEvery = BigInt(interval);
+    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v2" });
   }
 
   get stream(): V2Stream | undefined {
@@ -87,8 +90,8 @@ export class V2Workflow {
     }
     if (poll.kind !== "processed") return { kind: "polled", poll };
 
-    const { db, pool, config } = this.options;
-    const pairs = await updateTrackedPairs({ db, pool, config, whitelist, stream: tracked.stream, poller: tracked.poller });
+    const { pool, config } = this.options;
+    const pairs = await updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream: tracked.stream, poller: tracked.poller });
     const due = isCheckpointDue(this.lastSaved, tracked.stream.cursor(), this.checkpointEvery);
     return { kind: "polled", poll, pairs, checkpoint: due ? this.save(tracked.stream) : undefined };
   }
@@ -104,10 +107,10 @@ export class V2Workflow {
   }
 
   private async snapshot(head: Readonly<BlockRef>, whitelist: EffectiveWhitelist, reason: Start | "gap"): Promise<V2StepResult> {
-    const { db, pool, config } = this.options;
+    const { pool, config } = this.options;
     const next = this.track(createV2Stream({ chain: config.chain, reorgDepth: config.reorgDepth, initial: { cursor: head, states: new Map() } }));
     // Installed only after its pinned read succeeds: a failure keeps the previous stream, and the next step retries at a newer head.
-    const pairs = await updateTrackedPairs({ db, pool, config, whitelist, stream: next.stream, poller: next.poller });
+    const pairs = await updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream: next.stream, poller: next.poller });
     this.tracked = next;
     return { kind: "snapshotted", reason, cursor: next.stream.cursor(), pairs, checkpoint: this.save(next.stream) };
   }

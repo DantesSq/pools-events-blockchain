@@ -1,9 +1,8 @@
 import type { Address } from "viem";
 import type { V4Deployment } from "@/pools/v4/core/types";
-import type { TrackerDb } from "../../db/open";
-import { listPoolsByTokens } from "../../db/repositories/pools";
 import type { RpcPool } from "../../providers/pool";
 import { planMembership, type MembershipUpdate } from "../../state/plan-membership";
+import type { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { readV4Snapshot, type V4Snapshot } from "../snapshot";
 import type { V4Poller, V4Stream } from "../state";
@@ -21,18 +20,18 @@ export type V4PoolsUpdate = MembershipUpdate & { rebanded: number };
  * next update tries it again.
  */
 export async function updateTrackedV4Pools(options: {
-  db: TrackerDb;
+  /** the v4 registry */
+  registry: RegistryPools;
   pool: RpcPool;
   deployment: Pick<V4Deployment, "stateView" | "multicall3">;
   whitelist: EffectiveWhitelist;
   stream: V4Stream;
   poller: V4Poller;
 }): Promise<V4PoolsUpdate> {
-  const { db, pool, deployment, whitelist, stream, poller } = options;
+  const { registry, pool, deployment, whitelist, stream, poller } = options;
 
-  const registry = listPoolsByTokens(db, { chain: stream.scope.chain, family: "v4" }, whitelist.tokens.keys());
-  const eligible = selectV4Eligible(registry, whitelist, stream.scope.stream as Address);
-  const repairs = planRepairs(stream.snapshot().states, eligible);
+  const eligible = selectV4Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.stream as Address);
+  const repairs = planRepairs(stream.states(), eligible);
 
   if (repairs.inconsistent.length > 0) stream.markResyncing(repairs.inconsistent);
   const statuses = stream.statuses();

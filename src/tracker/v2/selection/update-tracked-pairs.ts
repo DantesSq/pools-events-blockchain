@@ -1,8 +1,7 @@
 import type { ChainConfig } from "@/chains/types";
-import type { TrackerDb } from "../../db/open";
-import { listPoolsByTokens } from "../../db/repositories/pools";
 import type { RpcPool } from "../../providers/pool";
 import { planMembership, type MembershipUpdate } from "../../state/plan-membership";
+import type { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { readV2Reserves, type V2Snapshot } from "../snapshot";
 import type { V2Poller, V2Stream } from "../state";
@@ -16,17 +15,18 @@ import { trackedTokens } from "./tracked-tokens";
  * update tries it again.
  */
 export async function updateTrackedPairs(options: {
-  db: TrackerDb;
+  /** the v2 registry */
+  registry: RegistryPools;
   pool: RpcPool;
   config: Pick<ChainConfig, "chain" | "multicall3">;
   whitelist: EffectiveWhitelist;
   stream: V2Stream;
   poller: V2Poller;
 }): Promise<MembershipUpdate> {
-  const { db, pool, config, whitelist, stream, poller } = options;
+  const { registry, pool, config, whitelist, stream, poller } = options;
 
   const tokens = trackedTokens(whitelist);
-  const eligible = selectEligible(listPoolsByTokens(db, { chain: config.chain, family: "v2" }, tokens), tokens);
+  const eligible = selectEligible(registry.byTokens(tokens), tokens);
   const plan = planMembership(stream.statuses(), eligible);
 
   const { evicted } = stream.evict(plan.evict);

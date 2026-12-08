@@ -48,7 +48,7 @@ describe("checkpoint migration", () => {
     const { db } = database(2);
     db.query("INSERT INTO coverage VALUES ('discovery', 1, 10)").run();
     db.query("INSERT INTO cursors VALUES ('pin', 12, ?, 1)").run(block(12n).hash);
-    expect(migrate(db)).toEqual([3]);
+    expect(migrate(db)).toEqual([3, 4]);
     const columns = (table: string) => db.query(`PRAGMA table_info(${table})`).all().map((column: any) => column.name);
     expect(columns("checkpoint_batches")).toEqual(["chain", "family", "stream", "block_number", "block_hash", "pool_count"]);
     expect(columns("checkpoints")).toContain("status");

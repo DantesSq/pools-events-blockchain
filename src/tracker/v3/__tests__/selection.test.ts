@@ -9,6 +9,7 @@ import { openTrackerDb } from "../../db/open";
 import { listPoolsByTokens, upsertPools } from "../../db/repositories/pools";
 import type { RegistryRecord } from "../../discovery/types";
 import { HeadTracker } from "../../logs/head-tracker";
+import { RegistryPools } from "../../state/registry-pools";
 import type { StateLog } from "../../state/stream";
 import type { PoolId } from "../../state/undo-journal";
 import { branch, chainHarness, log } from "../../state/__tests__/fixtures/chain";
@@ -81,11 +82,13 @@ async function running() {
   t.onLogs(() => []);
   t.onMulticall((query) => query.contracts.map((call) => answer(held, call)));
   await poller.poll(); await poller.poll();
-  return { ...s, t, stream, poller, held };
+  // one for every update, as the workflow holds it
+  return { ...s, t, stream, poller, held, registry: new RegistryPools(s.db, { chain: "ETH", family: "v3" }) };
 }
 
 function update(x: Awaited<ReturnType<typeof running>>, uninitialized: ReadonlySet<PoolId> = new Set()) {
-  return updateTrackedV3Pools({ db: x.db, pool: x.t.pool, multicall3: MULTICALL3, whitelist: x.manager.effective(), stream: x.stream, poller: x.poller, uninitialized });
+  return updateTrackedV3Pools({ registry: x.registry, pool: x.t.pool, multicall3: MULTICALL3, whitelist: x.manager.effective(),
+    stream: x.stream, poller: x.poller, uninitialized });
 }
 
 describe("v3 tracking rule", () => {

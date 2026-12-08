@@ -8,6 +8,7 @@ import type { PoolId } from "../../state/undo-journal";
 import { branch, chainHarness } from "../../state/__tests__/fixtures/chain";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { planMembership } from "../../state/plan-membership";
+import { RegistryPools } from "../../state/registry-pools";
 import { selectEligible, trackedTokens, updateTrackedPairs } from "../selection";
 import { createV2Poller, createV2Stream } from "../state";
 import { DAI, FACTORY, SCAM, TGT, USDC, WETH, record, registryDb, whitelist } from "./fixtures/pairs";
@@ -63,11 +64,14 @@ function running() {
   const stream = createV2Stream({ chain: "ETH", reorgDepth: t.config.reorgDepth, initial: { cursor: chain[9]!, states: new Map() } });
   t.onLogs(() => []);
   for (const r of registry) t.reserves.set(r.poolId, [1n, 2n, 0n]);
-  return { t, db: registryDb(registry), stream, poller: createV2Poller({ pool: t.pool, tracker, config: t.config, stream }) };
+  const db = registryDb(registry);
+  // one for every update, as the workflow holds it
+  return { t, db, registry: new RegistryPools(db, { chain: "ETH", family: "v2" }), stream,
+    poller: createV2Poller({ pool: t.pool, tracker, config: t.config, stream }) };
 }
 
 function update(x: ReturnType<typeof running>, effective: EffectiveWhitelist = hubsAndTarget) {
-  return updateTrackedPairs({ db: x.db, pool: x.t.pool, config: x.t.config, whitelist: effective, stream: x.stream, poller: x.poller });
+  return updateTrackedPairs({ registry: x.registry, pool: x.t.pool, config: x.t.config, whitelist: effective, stream: x.stream, poller: x.poller });
 }
 
 function tracked(x: ReturnType<typeof running>) {

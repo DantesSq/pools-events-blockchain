@@ -78,6 +78,9 @@ takes snapshots pinned to exactly that block (multicall, in pages), and the batc
 `evict` removes pools; `markResyncing` flags state that is no longer trusted. Each tracked pool
 is `synced`, `resyncing` (awaiting a new snapshot; a rollback below its admit block does this)
 or `stale` (the whole stream is behind or in recovery). Untracked registry pools have no status.
+Each step selects its pools again, but reads the registry only when the whitelist's tokens
+changed or a pool was added (`state/registry-pools.ts`, D52): the query reads every pool of the
+family. v4 and v3 plan their repairs on the held states themselves (`stream.states()`), not a copy.
 
 Saving a checkpoint atomically writes its batch header and all pool rows. An empty pool set
 still gets a header. Retain the newest three versions per chain/family/stream.
@@ -85,6 +88,7 @@ After a restart, select the newest checkpoint whose hash remains canonical and r
 An RPC failure is not evidence of an orphan; corrupt canonical checkpoints fail restoration.
 When no checkpoint is usable, the caller must obtain a new pinned snapshot.
 
+Migration 004 indexes pools by factory and creation block for head discovery's checks (D52).
 Migration 003 keys checkpoints by stream and stores each pool's status. The v2 workflow
 (`v2/workflow/`) saves one after every snapshot, every `checkpointIntervalBlocks` (ETH: 25), and at
 once when a rollback removes the last saved block. The v4 workflow (`v4/workflow/`) saves on the

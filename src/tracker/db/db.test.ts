@@ -121,6 +121,17 @@ describe("migrate", () => {
     expect(() => insertRole("whatever")).toThrow(); // …so this failure is the CHECK on role
     db.close();
   });
+
+  it("004 lets head discovery look up a factory's pools by creation block instead of reading them all", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db);
+    const plan = (sql: string) => db.query<{ detail: string }, []>(`EXPLAIN QUERY PLAN ${sql}`).all().map(({ detail }) => detail).join("\n");
+    const factory = "chain = 'ETH' AND family = 'v4' AND source_address = '0x01'";
+    // the discrepancy check's page and the v2 pair count, as `repositories/pools.ts` asks them
+    expect(plan(`SELECT pool_id, created_block FROM pools WHERE ${factory} AND created_block >= 1 AND created_block <= 2`)).toContain("pools_source_block");
+    expect(plan(`SELECT COUNT(*) AS n FROM pools WHERE ${factory} AND created_block <= 2`)).toContain("pools_source_block");
+    db.close();
+  });
 });
 
 describe("migrateWithConsent", () => {

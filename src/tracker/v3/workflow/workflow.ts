@@ -8,6 +8,7 @@ import type { RpcPool } from "../../providers/pool";
 import { isCheckpointDue } from "../../state/checkpoints/due";
 import { saveCheckpoint } from "../../state/checkpoints/save";
 import type { PollResult } from "../../state/poll";
+import { RegistryPools } from "../../state/registry-pools";
 import type { PoolId } from "../../state/undo-journal";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { updateTrackedV3Pools, type V3PoolsUpdate } from "../selection";
@@ -39,6 +40,7 @@ export type V3WorkflowOptions = {
 export class V3Workflow {
   private readonly options: V3WorkflowOptions;
   private readonly checkpointEvery: bigint;
+  private readonly registry: RegistryPools;
   private tracked: Tracked | undefined;
   private lastSaved: Readonly<BlockRef> | undefined;
   private stepping = false;
@@ -52,6 +54,7 @@ export class V3Workflow {
     v3StateEvents(options.config.chain);
     this.options = options;
     this.checkpointEvery = BigInt(interval);
+    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v3" });
   }
 
   get stream(): V3Stream | undefined {
@@ -136,8 +139,8 @@ export class V3Workflow {
 
   /** `recheck` reads the pools known to be uninitialized again; otherwise they are left out. */
   private async update(tracked: Tracked, whitelist: EffectiveWhitelist, recheck: boolean): Promise<V3PoolsUpdate> {
-    const { db, pool, config } = this.options;
-    const pools = await updateTrackedV3Pools({ db, pool, multicall3: config.multicall3, whitelist, stream: tracked.stream, poller: tracked.poller,
+    const { pool, config } = this.options;
+    const pools = await updateTrackedV3Pools({ registry: this.registry, pool, multicall3: config.multicall3, whitelist, stream: tracked.stream, poller: tracked.poller,
       uninitialized: recheck ? new Set() : this.uninitialized });
     if (recheck) this.uninitialized = new Set(pools.uninitialized);
     else for (const poolId of pools.uninitialized) this.uninitialized.add(poolId);

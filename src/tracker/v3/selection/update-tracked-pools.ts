@@ -1,9 +1,8 @@
 import type { Address } from "viem";
-import type { TrackerDb } from "../../db/open";
-import { listPoolsByTokens } from "../../db/repositories/pools";
 import { planRepairs } from "../../clmm/repairs";
 import type { RpcPool } from "../../providers/pool";
 import { planMembership, type MembershipUpdate } from "../../state/plan-membership";
+import type { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { readV3Snapshot, type V3Snapshot } from "../snapshot";
 import type { V3Poller, V3Stream } from "../state";
@@ -22,7 +21,8 @@ export type V3PoolsUpdate = MembershipUpdate & { rebanded: number, uninitialized
  * decides when it is worth reading again.
  */
 export async function updateTrackedV3Pools(options: {
-  db: TrackerDb;
+  /** the v3 registry */
+  registry: RegistryPools;
   pool: RpcPool;
   multicall3: Address;
   whitelist: EffectiveWhitelist;
@@ -30,12 +30,10 @@ export async function updateTrackedV3Pools(options: {
   poller: V3Poller;
   uninitialized: ReadonlySet<PoolId>;
 }): Promise<V3PoolsUpdate> {
-  const { db, pool, multicall3, whitelist, stream, poller, uninitialized } = options;
-  const { chain } = stream.scope;
+  const { registry, pool, multicall3, whitelist, stream, poller, uninitialized } = options;
 
-  const registry = listPoolsByTokens(db, { chain, family: "v3" }, whitelist.tokens.keys());
-  const eligible = selectV3Eligible(registry, whitelist, chain);
-  const repairs = planRepairs(stream.snapshot().states, eligible);
+  const eligible = selectV3Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.chain);
+  const repairs = planRepairs(stream.states(), eligible);
 
   if (repairs.inconsistent.length > 0) stream.markResyncing(repairs.inconsistent);
   const statuses = stream.statuses();

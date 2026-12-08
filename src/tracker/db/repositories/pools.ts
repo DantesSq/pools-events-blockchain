@@ -228,6 +228,15 @@ export function listPoolsByTokens(
     .map(toTokenPairPool);
 }
 
+/**
+ * Moves whenever a pool is added, and only then: pools are only ever inserted (`upsertPools` skips
+ * a stored one, nothing deletes), so a new row raises the highest rowid, while the updates touch
+ * only `created_block` and `status`. SQLite finds the highest rowid without a scan.
+ */
+export function registryVersion(db: TrackerDb): number {
+  return db.query<{ version: number | null }, []>("SELECT MAX(rowid) AS version FROM pools").get()?.version ?? 0;
+}
+
 type TokenPairRow = {
   pool_id: RegistryRecord["poolId"]; source_address: Address; protocol: string; token0: Address; token1: Address;
   tick_spacing: number | null; hooks: Address | null; fee: number | null;

@@ -9,6 +9,7 @@ import type { RpcPool } from "../../providers/pool";
 import { isCheckpointDue } from "../../state/checkpoints/due";
 import { saveCheckpoint } from "../../state/checkpoints/save";
 import type { PollResult } from "../../state/poll";
+import { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { updateTrackedV4Pools, type V4PoolsUpdate } from "../selection";
 import { createV4Poller, createV4Stream, encodeV4State, type V4Poller, type V4Stream } from "../state";
@@ -39,6 +40,7 @@ export type V4WorkflowOptions = {
 export class V4Workflow {
   private readonly options: V4WorkflowOptions;
   private readonly checkpointEvery: bigint;
+  private readonly registry: RegistryPools;
   private tracked: Tracked | undefined;
   private lastSaved: Readonly<BlockRef> | undefined;
   private stepping = false;
@@ -48,6 +50,7 @@ export class V4Workflow {
     if (interval === undefined || !Number.isSafeInteger(interval) || interval < 1) throw new Error("Invalid checkpoint interval");
     this.options = options;
     this.checkpointEvery = BigInt(interval);
+    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v4" });
   }
 
   get stream(): V4Stream | undefined {
@@ -132,8 +135,8 @@ export class V4Workflow {
   }
 
   private update(tracked: Tracked, whitelist: EffectiveWhitelist): Promise<V4PoolsUpdate> {
-    const { db, pool, deployment } = this.options;
-    return updateTrackedV4Pools({ db, pool, deployment, whitelist, stream: tracked.stream, poller: tracked.poller });
+    const { pool, deployment } = this.options;
+    return updateTrackedV4Pools({ registry: this.registry, pool, deployment, whitelist, stream: tracked.stream, poller: tracked.poller });
   }
 
   private save(stream: V4Stream): Readonly<BlockRef> {
