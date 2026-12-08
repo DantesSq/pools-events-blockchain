@@ -1,8 +1,9 @@
 import type { Address } from "viem";
 import { getV2Protocol, isV2ProtocolId } from "@/pools/v2/protocols/registry";
 import type { TrackerDb } from "@/tracker/db/open";
-import { listPoolsByIds, type TokenPairPool } from "@/tracker/db/repositories/pools";
+import { listPoolsByIds, tokenPairPool, type TokenPairPool } from "@/tracker/db/repositories/pools";
 import { discoveryDeployments } from "@/tracker/discovery/targets";
+import type { TipPools } from "@/tracker/discovery/tip-pools";
 import type { BlockHeader } from "@/tracker/logs/types";
 import type { StreamMetrics } from "@/tracker/metrics/collector";
 import type { StateStream } from "@/tracker/state/stream";
@@ -31,6 +32,8 @@ export type RedisPublisherOptions = {
   url: string;
   chain: NormalizedChain;
   db: TrackerDb;
+  /** new pools discovery has not committed yet (D53) */
+  tip?: Pick<TipPools, "pools">;
   tokens: Pick<TokenCatalog, "get">;
   /** the metrics of one state stream's output */
   metrics?: (stream: StreamId) => StreamMetrics;
@@ -165,7 +168,8 @@ export class RedisPublisher {
 
   private recordOf<State>(id: StreamId, poolId: PoolId, state: State, output: StreamOutput, encode: Encode<State>): WirePool | "unpriceable" | "waiting" {
     const pool = output.registry.get(poolId);
-    if (!pool) return "unpriceable";
+    // a new pool restored from a checkpoint before the tip is read again: no state change may announce it later
+    if (!pool) return "waiting";
     const token0 = this.tokenOf(pool.token0);
     const token1 = this.tokenOf(pool.token1);
     if (!token0 || !token1) return "waiting";
@@ -178,15 +182,24 @@ export class RedisPublisher {
     return metadata && { address, decimals: metadata.decimals, symbol: metadata.symbol };
   }
 
-  /** A pool's registry row never changes, so each is read once, and only for a pool that has something to publish. */
+  /**
+   * A pool's registry row never changes, so each is read once, and only for a pool that has something
+   * to publish. A pool the registry does not hold yet takes the same facts from the tip.
+   */
   private loadRegistry(output: StreamOutput, scope: StreamScope, poolIds: readonly PoolId[]): void {
     const missing = poolIds.filter((poolId) => !output.registry.has(poolId));
     if (missing.length === 0) return;
-    const { db, chain } = this.options;
+    const { db, chain, tip } = this.options;
     const sources = scope.family === "v4"
       ? [scope.stream as Address]
       : discoveryDeployments(chain).filter(({ target }) => target.family === scope.family).map(({ target }) => target.sourceAddress);
     for (const pool of listPoolsByIds(db, { chain, family: scope.family }, sources, missing)) output.registry.set(pool.poolId, pool);
+    const unknown = new Set(missing.filter((poolId) => !output.registry.has(poolId)));
+    if (unknown.size === 0 || !tip) return;
+    const sourceSet = new Set(sources.map((source) => source.toLowerCase()));
+    for (const record of tip.pools(scope.family)) {
+      if (unknown.has(record.poolId) && sourceSet.has(record.sourceAddress)) output.registry.set(record.poolId, tokenPairPool(record));
+    }
   }
 
   private outputOf(id: StreamId): StreamOutput {

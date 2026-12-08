@@ -2,7 +2,7 @@ import { mock } from "bun:test";
 import { appendFileSync } from "node:fs";
 import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, erc20Abi, multicall3Abi, toHex, type Address, type Hex } from "viem";
 import { getChainConfig } from "@/chains";
-import { hash, initializeLog, pairLog, v2, v4 } from "../../discovery/__tests__/creation-fixtures";
+import { address, hash, initializeLog, pairLog, v2, v4 } from "../../discovery/__tests__/creation-fixtures";
 
 const originalConfig = getChainConfig;
 const scenario = process.env.RUNNER_TEST_SCENARIO;
@@ -78,7 +78,8 @@ globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
         const requested = new Set([filter.address].flat().map((entry: string) => entry.toLowerCase()));
         const from = BigInt(filter.fromBlock ?? 0);
         const to = BigInt(filter.toBlock ?? pin);
-        const entries = [pairLog({ blockNumber: pin }), initializeLog({ blockNumber: pin, logIndex: 1 })]
+        const tipPair = scenario === "tip-pool" ? [pairLog({ blockNumber: pin + 20n, token0: address(3), token1: address(4) })] : [];
+        const entries = [pairLog({ blockNumber: pin }), initializeLog({ blockNumber: pin, logIndex: 1 }), ...tipPair]
           .filter((entry) => requested.has(entry.address.toLowerCase()) && entry.blockNumber >= from && entry.blockNumber <= to);
         return reply(entries.map((entry) => ({ ...entry, blockNumber: toHex(entry.blockNumber),
           logIndex: toHex(entry.logIndex), transactionIndex: toHex(entry.transactionIndex) })));

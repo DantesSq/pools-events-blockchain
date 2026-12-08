@@ -1,5 +1,6 @@
 import type { ChainConfig } from "@/chains/types";
 import type { TrackerDb } from "../../db/open";
+import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockRef } from "../../discovery/types";
 import type { HeadTracker } from "../../logs/head-tracker";
 import type { HeadUpdate } from "../../logs/types";
@@ -28,6 +29,7 @@ export type V2WorkflowOptions = {
   pool: RpcPool;
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "multicall3" | "checkpointIntervalBlocks">;
+  tip?: Pick<TipPools, "pools">;
   metrics?: StreamMetrics;
 };
 
@@ -49,7 +51,7 @@ export class V2Workflow {
     if (interval === undefined || !Number.isSafeInteger(interval) || interval < 1) throw new Error("Invalid checkpoint interval");
     this.options = options;
     this.checkpointEvery = BigInt(interval);
-    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v2" });
+    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v2" }, options.tip);
   }
 
   get stream(): V2Stream | undefined {

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import type { Address, Hash } from "viem";
 import { listCheckpoints } from "../../db/repositories/checkpoints";
+import { upsertPools } from "../../db/repositories/pools";
+import type { RegistryRecord } from "../../discovery/types";
 import { HeadTracker } from "../../logs/head-tracker";
 import type { BlockHeader } from "../../logs/types";
 import { branch, chainHarness, hash } from "../../state/__tests__/fixtures/chain";
@@ -38,9 +40,10 @@ function setup(options: { interval?: number; threshold?: number } = {}) {
 }
 
 /** one tracker process: its own head journal and workflow, over the shared chain and database */
-function start(x: ReturnType<typeof setup>) {
+function start(x: ReturnType<typeof setup>, held: RegistryRecord[] = []) {
   const tracker = new HeadTracker({ pool: x.pool, config: x.config });
-  return { tracker, workflow: new V2Workflow({ db: x.db, pool: x.pool, tracker, config: x.config }) };
+  const tip = { pools: (family: RegistryRecord["family"]) => held.filter((entry) => entry.family === family) };
+  return { tracker, workflow: new V2Workflow({ db: x.db, pool: x.pool, tracker, config: x.config, tip }) };
 }
 
 async function cycle(run: ReturnType<typeof start>, effective: EffectiveWhitelist = hubsAndTarget) {
@@ -70,6 +73,30 @@ describe("v2 workflow", () => {
     expect(await cycle(run)).toMatchObject({ kind: "polled", poll: { kind: "processed", appliedLogs: 1 }, pairs: { admitted: 0, resynced: 0 } });
     expect(run.workflow.stream!.getState(tgtWeth)).toEqual({ reserve0: 5n, reserve1: 6n, blockNumber: 13n });
     expect(x.multicallCalls).toHaveLength(1);
+  });
+
+  it("tracks a pair the tip holds before the registry does, saves and restores it, and keeps it once discovery commits it", async () => {
+    const x = setup();
+    const fresh = record(WETH, DAI);
+    x.reserves.set(fresh.poolId, [3n, 4n, 0n]);
+    const held: RegistryRecord[] = [];
+    const run = start(x, held);
+    expect(await cycle(run, withDai)).toMatchObject({ kind: "snapshotted", pairs: { admitted: 4 } });
+    held.push(fresh);
+    x.setAll(branch(13));
+    expect(await cycle(run, withDai)).toMatchObject({ kind: "polled", pairs: { admitted: 1, evicted: 0 } });
+    expect(x.multicallCalls.at(-1)!.blockNumber).toBe(13n);
+    x.setAll(branch(15));
+    expect(await cycle(run, withDai)).toMatchObject({ kind: "polled", checkpoint: { number: 15n } });
+
+    // restarted before the tip is read again, and discovery commits the pair meanwhile
+    const restarted = start(x);
+    expect(await cycle(restarted, withDai)).toMatchObject({ kind: "restored", cursor: { number: 15n } });
+    expect(restarted.workflow.stream!.getState(fresh.poolId)).toEqual({ reserve0: 3n, reserve1: 4n, blockNumber: 13n });
+    upsertPools(x.db, [fresh]);
+    x.setAll(branch(16));
+    expect(await cycle(restarted, withDai)).toMatchObject({ kind: "polled", pairs: { admitted: 0, evicted: 0 } });
+    expect(restarted.workflow.stream!.getState(fresh.poolId)).toEqual({ reserve0: 3n, reserve1: 4n, blockNumber: 13n });
   });
 
   it("restarts from its newest canonical checkpoint and replays Sync after it, reading no reserves", async () => {

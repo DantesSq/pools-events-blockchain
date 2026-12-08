@@ -81,6 +81,11 @@ or `stale` (the whole stream is behind or in recovery). Untracked registry pools
 Each step selects its pools again, but reads the registry only when the whitelist's tokens
 changed or a pool was added (`state/registry-pools.ts`, D52): the query reads every pool of the
 family. v4 and v3 plan their repairs on the held states themselves (`stream.states()`), not a copy.
+Selection also offers the pools `TipPools` holds (`discovery/tip-pools.ts`, D53): created after
+discovery's pin, read at the head after each discovery run, kept in memory until discovery commits
+them, and offered no more once their block leaves the head journal. A new pool between listed tokens
+thus joins its stream on the next step, by the same snapshot at the cursor; the Redis publisher
+takes its facts from the tip until the registry holds it.
 
 Saving a checkpoint atomically writes its batch header and all pool rows. An empty pool set
 still gets a header. Retain the newest three versions per chain/family/stream.
@@ -259,8 +264,9 @@ endpoint has, or a page every endpoint answers wrongly, goes straight back (D49)
 Each runner cycle takes one head observation and hands it, unless `--discovery-only`, to the state
 workflows and then, when the head moved, to discovery, so discovery delays no publish (D51). The
 cycle's reads are the head (the block and its confirmation on a second endpoint), discovery (one `getLogs` for every deployment, one multicall of
-the v2 factory counts) and one log query per state family (v2 `Sync`, v4 PoolManager, v3 pools), by
-hash or by range. More registered protocols add no discovery request. The 48-hour soak of all three
+the v2 factory counts), one for the creation logs after discovery's pin (D53) and one log query per
+state family (v2 `Sync`, v4 PoolManager, v3 pools), by hash or by range. More registered protocols
+add no discovery request. The 48-hour soak of all three
 families measured 7.18 requests per block: 2.1 for the head, 4.3 `getLogs`, 0.8 `eth_call`; per
 cycle 10.9, as a cycle covered about 1.5 blocks. Keeping the three state queries apart was chosen
 over one merged query: v4 keeps its address filter, so replaying a gap reads only the PoolManager's

@@ -1,5 +1,6 @@
 import type { ChainConfig } from "@/chains/types";
 import type { TrackerDb } from "../../db/open";
+import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockRef } from "../../discovery/types";
 import type { HeadTracker } from "../../logs/head-tracker";
 import type { HeadUpdate } from "../../logs/types";
@@ -28,6 +29,7 @@ export type V3WorkflowOptions = {
   pool: RpcPool;
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3">;
+  tip?: Pick<TipPools, "pools">;
   metrics?: StreamMetrics;
 };
 
@@ -54,7 +56,7 @@ export class V3Workflow {
     v3StateEvents(options.config.chain);
     this.options = options;
     this.checkpointEvery = BigInt(interval);
-    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v3" });
+    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v3" }, options.tip);
   }
 
   get stream(): V3Stream | undefined {

@@ -189,6 +189,12 @@ export interface TokenPairPool {
   fee: number | null;
 }
 
+/** What the registry would give for a record it does not hold yet. */
+export function tokenPairPool(record: RegistryRecord): TokenPairPool {
+  const { poolId, sourceAddress, protocol, token0, token1, tickSpacing, hooks, fee } = record;
+  return { poolId, sourceAddress, protocol, token0, token1, tickSpacing, hooks, fee };
+}
+
 /**
  * Pools of one family by id. The sources are named too: they come before the id in the primary
  * key, so without them every lookup would walk the whole family.

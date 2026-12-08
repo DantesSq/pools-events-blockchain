@@ -220,6 +220,30 @@ maybe("Redis publisher", () => {
     expect(await redis.pools("ETH", "v2")).toEqual([A.poolId]);
   });
 
+  it("takes a pool's facts from the tip until the registry holds it, and keeps them once the tip lets it go", async () => {
+    const held: RegistryRecord[] = [B];
+    const p = publisher([A], { tip: { pools: (family) => held.filter((record) => record.family === family) } });
+    const stream = v2Stream([[A.poolId, reserves(10n)], [B.poolId, reserves(30n, 40n)]]);
+    await p.publishV2(stream, timed(9));
+    expect((await redis.pools("ETH", "v2")).sort()).toEqual([A.poolId, B.poolId].sort());
+    expect(await pool<WireV2Pool>("v2", B.poolId)).toMatchObject({ protocol: "uniswap", factory: FACTORY, reserve0: "30", reserve1: "40" });
+    held.pop();
+    apply(stream, 10, [syncLog(chain[10]!, B.poolId, 5n, 6n)]);
+    await p.publishV2(stream, timed(10));
+    expect(await pool<WireV2Pool>("v2", B.poolId)).toMatchObject({ reserve0: "5", reserve1: "6", block: 10 });
+  });
+
+  it("publishes a pool whose facts it learns later, though its state has not changed", async () => {
+    const held: RegistryRecord[] = [];
+    const p = publisher([A], { tip: { pools: (family) => held.filter((record) => record.family === family) } });
+    const stream = v2Stream([[A.poolId, reserves(10n)], [B.poolId, reserves(30n)]]);
+    await p.publishV2(stream, timed(9));
+    expect(await redis.pools("ETH", "v2")).toEqual([A.poolId]);
+    held.push(B);
+    await p.publishV2(stream, timed(9));
+    expect((await redis.pools("ETH", "v2")).sort()).toEqual([A.poolId, B.poolId].sort());
+  });
+
   it("clears what an earlier run left, and never repeats an epoch", async () => {
     const first = publisher([A, B], { now: () => 9_000 });
     await first.publishV2(v2Stream([[A.poolId, reserves(10n)], [B.poolId, reserves(30n)]]), timed(9));

@@ -12,7 +12,7 @@ type Seen = { state: object; status: TrackedStatus | undefined };
 export class PublishedPools {
   private readonly seen = new Map<PoolId, Seen>();
   private readonly records = new Set<PoolId>();
-  /** priceable, but for a token whose decimals are not known yet: no state change will announce them */
+  /** priceable, but for a token whose decimals or a pool whose facts are not known yet: no state change will announce them */
   private readonly waiting = new Set<PoolId>();
 
   get size(): number {

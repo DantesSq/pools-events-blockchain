@@ -4,6 +4,7 @@ import { migrateWithConsent } from "@/tracker/db/migrate";
 import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
 import { WriterLock } from "@/tracker/db/writer-lock";
 import { DISCOVERY_BLOCKS_BY_HASH, HeadDiscovery, type HeadDiscoveryResult } from "@/tracker/discovery/head";
+import { TipPools } from "@/tracker/discovery/tip-pools";
 import type { BlockRef } from "@/tracker/discovery/types";
 import { HeadTracker } from "@/tracker/logs/head-tracker";
 import { JournalLogSource } from "@/tracker/logs/journal-source";
@@ -73,22 +74,23 @@ export async function main(args: string[]): Promise<number> {
     const logs = new JournalLogSource({ pool: runtime.pool, config, tracker, maxBlocksByHash: DISCOVERY_BLOCKS_BY_HASH });
     const discovery = new HeadDiscovery({ db, pool: runtime.pool, logs, config, tracker });
     const discoveryMetrics = metrics.stream("discovery");
+    const tip = options.discoveryOnly ? undefined : new TipPools({ logs, config, tracker });
     if (!options.discoveryOnly) {
       whitelist = await startWhitelist(db, config, options);
       tokens = new TokenCatalog({ db, pool: runtime.pool, config });
       if (options.publish) {
-        publisher = new RedisPublisher({ url: dexRedisUrl(), chain: config.chain, db, tokens, metrics: (stream) => metrics.stream(`redis:${stream}`) });
+        publisher = new RedisPublisher({ url: dexRedisUrl(), chain: config.chain, db, tip, tokens, metrics: (stream) => metrics.stream(`redis:${stream}`) });
       }
-      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, metrics: metrics.stream("state:v2") });
+      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, tip, metrics: metrics.stream("state:v2") });
       const families = stateFamilies(config.chain, options);
       if (families.missing.length > 0) console.log(`[tracker] ${config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
       const { pool } = runtime;
       const trackerDb = db;
       v4 = families.v4.map((deployment) => {
         const poolManager = deployment.poolManager.toLowerCase();
-        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
+        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, tip, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
       });
-      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, metrics: metrics.stream("state:v3") });
+      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, tip, metrics: metrics.stream("state:v3") });
     }
     let lastCycleAt = Number.NEGATIVE_INFINITY;
     do {
@@ -148,6 +150,12 @@ export async function main(args: string[]): Promise<number> {
             discoveryOwed = false;
             discoveryMetrics.page(lastCycle.deployments.reduce((sum, entry) => sum + entry.inserted + entry.rejected, 0));
             console.log(`[tracker] ${config.chain} cycle ${cycles}: ${describeDiscovery(lastCycle)}`);
+            if (tip) {
+              const tipBegan = performance.now();
+              const held = await tip.update(lastCycle);
+              discoveryMetrics.time("tip", performance.now() - tipBegan);
+              if (held > 0) console.log(`[tracker] ${config.chain} cycle ${cycles}: ${held} new pools held at the tip`);
+            }
           }
           // last, so reading new tokens delays no pool's update
           if (whitelist && tokens) {

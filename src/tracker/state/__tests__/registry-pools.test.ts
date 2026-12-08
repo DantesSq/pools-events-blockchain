@@ -3,6 +3,7 @@ import { toHex, type Address } from "viem";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
 import { upsertPools } from "../../db/repositories/pools";
+import type { RegistryRecord } from "../../discovery/types";
 import { v4Pool } from "../../v4/__tests__/fixtures/registry";
 import { RegistryPools } from "../registry-pools";
 
@@ -40,5 +41,30 @@ describe("registry pools between whitelisted tokens", () => {
     const { pools } = registry();
     expect(pools.byTokens([A, C])).toEqual([]);
     expect(ids(pools.byTokens([A, B]))).toEqual([AB.poolId]);
+  });
+});
+
+describe("with the pools held at the tip", () => {
+  function withTip(held: RegistryRecord[]) {
+    const { db } = registry();
+    const tip = { pools: (family: RegistryRecord["family"]) => held.filter((record) => record.family === family) };
+    return new RegistryPools(db, { chain: "ETH", family: "v4" }, tip);
+  }
+
+  it("adds those of its family between the tokens, once, as the registry would give them", () => {
+    const pools = withTip([BC, AB, v4Pool(A, UNLISTED), { ...v4Pool(A, C), family: "v3" }]);
+    expect(ids(pools.byTokens([A, B, C]))).toEqual(ids([AB, BC]));
+    expect(pools.byTokens([B, C])).toEqual([{ poolId: BC.poolId, sourceAddress: BC.sourceAddress, protocol: BC.protocol,
+      token0: BC.token0, token1: BC.token1, tickSpacing: BC.tickSpacing, hooks: BC.hooks, fee: BC.fee }]);
+  });
+
+  it("answers again once the tip holds another pool or lets one go", () => {
+    const held: RegistryRecord[] = [];
+    const pools = withTip(held);
+    expect(ids(pools.byTokens([A, B, C]))).toEqual([AB.poolId]);
+    held.push(BC);
+    expect(ids(pools.byTokens([A, B, C]))).toEqual(ids([AB, BC]));
+    held.pop();
+    expect(ids(pools.byTokens([A, B, C]))).toEqual([AB.poolId]);
   });
 });

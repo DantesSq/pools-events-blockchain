@@ -25,6 +25,16 @@ Before the first start, nothing else may hold the port or the database:
 
 After a code change, run `git pull && systemctl restart dex-v3-tracker`.
 
+A change that adds a database migration (`src/tracker/db/migrations/`) needs one run by hand with
+`--migrate` first: the unit does not pass it, and the tracker refuses to start while one is pending.
+
+```
+systemctl stop dex-v3-tracker
+sqlite3 data/ETH.db ".backup data/ETH.db.bak-$(date +%F)"
+bun --no-env-file src/main.ts ETH --migrate --discovery-only --once --max-requests=200 --max-seconds=300
+systemctl start dex-v3-tracker
+```
+
 ## Operate
 
 - Logs: `journalctl -u dex-v3-tracker -f`. The tracker writes a metrics line every minute.

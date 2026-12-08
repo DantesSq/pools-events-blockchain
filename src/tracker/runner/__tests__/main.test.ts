@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { toHex } from "viem";
 import { REDIS_SERVER, TestRedis } from "@/redis/__fixtures__/test-redis";
 import { epochKey, headMatch, parseEpoch } from "@/redis/contract";
 import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
@@ -192,6 +193,18 @@ describe("full runner", () => {
     } finally { db.close(); }
     const discoveryOnly = await run();
     expect(discoveryOnly.report.tokens).toBeUndefined();
+  });
+  it("reads the blocks after the discovery pin once for pools created there, and not with --discovery-only", async () => {
+    const tipReads = (directory: string) => readFileSync(join(directory, "rpc-audit.jsonl"), "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line)).filter(({ method, params }) => method === "eth_getLogs" &&
+        params[0].fromBlock === toHex(pin + 1n) && params[0].toBlock === toHex(pin + 32n)).length;
+    const t = await run(v2Only, "tip-pool");
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    expect(tipReads(t.cwd)).toBe(1);
+    expect(t.stdout).toContain("cycle 1: 1 new pools held at the tip");
+    const discoveryOnly = await run(defaults, "tip-pool");
+    expect(discoveryOnly.code).toBe(0);
+    expect(tipReads(discoveryOnly.cwd)).toBe(0);
   });
   it("steps v2, v4 and v3 by default, each from a snapshot at the same head", async () => {
     const t = await run(full);
