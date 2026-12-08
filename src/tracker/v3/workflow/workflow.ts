@@ -1,6 +1,7 @@
 import type { ChainConfig } from "@/chains/types";
 import type { TrackerDb } from "../../db/open";
 import type { TipPools } from "../../discovery/tip-pools";
+import type { BlockLogs } from "../../logs/block-logs";
 import type { BlockRef } from "../../discovery/types";
 import type { HeadTracker } from "../../logs/head-tracker";
 import type { HeadUpdate } from "../../logs/types";
@@ -30,6 +31,7 @@ export type V3WorkflowOptions = {
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3">;
   tip?: Pick<TipPools, "pools">;
+  blockLogs?: BlockLogs;
   metrics?: StreamMetrics;
 };
 
@@ -135,8 +137,8 @@ export class V3Workflow {
   }
 
   private track(stream: V3Stream): Tracked {
-    const { pool, tracker, config, metrics } = this.options;
-    return { stream, poller: createV3Poller({ pool, tracker, config, stream, metrics }) };
+    const { pool, tracker, config, metrics, blockLogs } = this.options;
+    return { stream, poller: createV3Poller({ pool, tracker, config, stream, metrics, blockLogs }) };
   }
 
   /** `recheck` reads the pools known to be uninitialized again; otherwise they are left out. */

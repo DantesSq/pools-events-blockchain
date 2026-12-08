@@ -7,6 +7,7 @@ import { DISCOVERY_BLOCKS_BY_HASH, HeadDiscovery, type HeadDiscoveryResult } fro
 import { TipPools } from "@/tracker/discovery/tip-pools";
 import type { BlockRef } from "@/tracker/discovery/types";
 import { HeadTracker } from "@/tracker/logs/head-tracker";
+import { BlockLogs } from "@/tracker/logs/block-logs";
 import { JournalLogSource } from "@/tracker/logs/journal-source";
 import type { BlockHeader, HeadUpdate } from "@/tracker/logs/types";
 import { createTrackerMetrics, type StreamMetrics } from "@/tracker/metrics/collector";
@@ -71,7 +72,9 @@ export async function main(args: string[]): Promise<number> {
     writerLock = new WriterLock(dbPath);
     db = openTrackerDb(dbPath);
     migrateWithConsent(db, { allowed: options.migrate });
-    const logs = new JournalLogSource({ pool: runtime.pool, config, tracker, maxBlocksByHash: DISCOVERY_BLOCKS_BY_HASH });
+    // one read of each block for the state steps, the tip and discovery (D55)
+    const blockLogs = new BlockLogs({ pool: runtime.pool, tracker });
+    const logs = new JournalLogSource({ pool: runtime.pool, config, tracker, maxBlocksByHash: DISCOVERY_BLOCKS_BY_HASH, blockLogs });
     const discovery = new HeadDiscovery({ db, pool: runtime.pool, logs, config, tracker });
     const discoveryMetrics = metrics.stream("discovery");
     const tip = options.discoveryOnly ? undefined : new TipPools({ logs, config, tracker });
@@ -81,16 +84,16 @@ export async function main(args: string[]): Promise<number> {
       if (options.publish) {
         publisher = new RedisPublisher({ url: dexRedisUrl(), chain: config.chain, db, tip, tokens, metrics: (stream) => metrics.stream(`redis:${stream}`) });
       }
-      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, tip, metrics: metrics.stream("state:v2") });
+      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, tip, blockLogs, metrics: metrics.stream("state:v2") });
       const families = stateFamilies(config.chain, options);
       if (families.missing.length > 0) console.log(`[tracker] ${config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
       const { pool } = runtime;
       const trackerDb = db;
       v4 = families.v4.map((deployment) => {
         const poolManager = deployment.poolManager.toLowerCase();
-        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, tip, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
+        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, tip, blockLogs, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
       });
-      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, tip, metrics: metrics.stream("state:v3") });
+      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, tip, blockLogs, metrics: metrics.stream("state:v3") });
     }
     let lastCycleAt = Number.NEGATIVE_INFINITY;
     do {

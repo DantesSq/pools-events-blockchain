@@ -1,6 +1,7 @@
 import type { ChainConfig } from "@/chains/types";
 import type { TrackerDb } from "../../db/open";
 import type { TipPools } from "../../discovery/tip-pools";
+import type { BlockLogs } from "../../logs/block-logs";
 import type { BlockRef } from "../../discovery/types";
 import type { HeadTracker } from "../../logs/head-tracker";
 import type { HeadUpdate } from "../../logs/types";
@@ -30,6 +31,7 @@ export type V2WorkflowOptions = {
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "multicall3" | "checkpointIntervalBlocks">;
   tip?: Pick<TipPools, "pools">;
+  blockLogs?: BlockLogs;
   metrics?: StreamMetrics;
 };
 
@@ -118,8 +120,8 @@ export class V2Workflow {
   }
 
   private track(stream: V2Stream): Tracked {
-    const { pool, tracker, config, metrics } = this.options;
-    return { stream, poller: createV2Poller({ pool, tracker, config, stream, metrics }) };
+    const { pool, tracker, config, metrics, blockLogs } = this.options;
+    return { stream, poller: createV2Poller({ pool, tracker, config, stream, metrics, blockLogs }) };
   }
 
   private save(stream: V2Stream): Readonly<BlockRef> {

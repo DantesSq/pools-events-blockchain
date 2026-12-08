@@ -19,6 +19,11 @@ import type { BlockRef } from "./types";
 
 /** By hash costs one request per block, a range page two (logs + head guard): hashes win up to two blocks. */
 export const DISCOVERY_BLOCKS_BY_HASH = 2;
+/**
+ * A v2 factory's `allPairsLength` is read once this many blocks have passed since it last matched the
+ * registry: in between, a missed pair still shows at the next `PairCreated`, whose count skips it.
+ */
+const PAIR_COUNT_EVERY_BLOCKS = 128n;
 
 export type HeadDiscoveryOptions = {
   db: TrackerDb;
@@ -60,6 +65,8 @@ export class HeadDiscovery {
   private readonly tracker: Pick<HeadTracker, "headers"> | undefined;
   private readonly log: Pick<Console, "warn">;
   private readonly maxLag: bigint;
+  /** per v2 factory, the block its count last matched the registry at; none until it has, so a start reads it */
+  private readonly countMatched = new Map<string, bigint>();
 
   constructor(options: HeadDiscoveryOptions) {
     const { db, pool, logs, config, tracker, log = console } = options;
@@ -118,7 +125,8 @@ export class HeadDiscovery {
       throw new Error("Head discovery page does not cover the requested prefix");
     }
 
-    const v2 = group.members.filter(({ target, deployBlock }) => target.family === "v2" && deployBlock <= page.to);
+    const v2 = group.members.filter(({ target, deployBlock }) => target.family === "v2" && deployBlock <= page.to &&
+      pairCountOwed(this.countMatched.get(target.sourceAddress), page.to));
     const read = await readFactoryCounts(this.pool, this.config, v2.map(({ target }) => target.sourceAddress), page.to);
     const counts = new Map(v2.map((deployment, index) => [deployment, read[index]!]));
     await checkPin(this.pool, pin, this.tracker?.headers(), "Discovery pin");
@@ -157,15 +165,18 @@ export class HeadDiscovery {
       const committed = db.transaction(() => {
         const flagged = target.family !== "v2" ? flagDiscoveryDiscrepancies(db, target, range, records) : [];
         const inserted = upsertPools(db, records);
-        if (pairCount !== undefined) checkPairCounts(db, deployment, range.to, decoded, pairCount);
+        if (target.family === "v2") checkPairCounts(db, deployment, range.to, decoded, pairCount);
         recordCoverage(db, streamId, range);
         recordCoverage(db, discoveryLogStreamId(target), range);
         return { inserted, flagged };
       })();
+      if (pairCount !== undefined) this.countMatched.set(target.sourceAddress, range.to);
       for (const id of committed.flagged) log.warn(`[discovery] ${streamId}: registry discrepancy ${id}; retained and flagged`);
       return { ...outcome(deployment, "committed", range.to > end ? range.to : end), range,
         inserted: committed.inserted, flagged: committed.flagged.length };
     } catch (error) {
+      // the count is read again next cycle, until it matches
+      this.countMatched.delete(target.sourceAddress);
       log.warn(`[discovery] ${streamId}: page ${range.from}..${range.to} withheld: ${error instanceof Error ? error.message : String(error)}`);
       return { ...outcome(deployment, "incomplete", end), range };
     }
@@ -183,11 +194,20 @@ function outcome(deployment: DiscoveryDeployment, status: HeadDiscoveryOutcome["
   return { family, protocol, sourceAddress, status, coveredTo, inserted: 0, rejected: 0, flagged: 0 };
 }
 
-/** The page's `PairCreated` counts run without a gap up to the factory's own count, and the registry holds exactly that many. */
-function checkPairCounts(db: TrackerDb, deployment: DiscoveryDeployment, blockNumber: bigint, decoded: readonly DecodedCreation[], onChain: bigint): void {
-  const first = onChain - BigInt(decoded.length) + 1n;
+function pairCountOwed(matched: bigint | undefined, blockNumber: bigint): boolean {
+  return matched === undefined || blockNumber - matched >= PAIR_COUNT_EVERY_BLOCKS;
+}
+
+/**
+ * The page's `PairCreated` counts run without a gap up to the registry's count, and that count is the
+ * factory's own when it was read.
+ */
+function checkPairCounts(db: TrackerDb, deployment: DiscoveryDeployment, blockNumber: bigint, decoded: readonly DecodedCreation[], onChain: bigint | undefined): void {
+  if (onChain === undefined && decoded.length === 0) return;
   const registry = BigInt(countPools(db, deployment.target, blockNumber));
-  if (registry !== onChain || decoded.some((entry, index) => entry.pairCount !== first + BigInt(index))) {
-    throw new Error(`Factory count ${onChain} at ${blockNumber} differs from the registry (${registry}) or the PairCreated sequence`);
+  const last = onChain ?? registry;
+  const first = last - BigInt(decoded.length) + 1n;
+  if (registry !== last || decoded.some((entry, index) => entry.pairCount !== first + BigInt(index))) {
+    throw new Error(`Factory count ${onChain ?? "(not read)"} at ${blockNumber} differs from the registry (${registry}) or the PairCreated sequence`);
   }
 }

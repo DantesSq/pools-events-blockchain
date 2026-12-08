@@ -1,30 +1,24 @@
 import type { ChainConfig } from "@/chains/types";
 import type { NormalizedChain } from "@/types/chains";
-import { RpcError, type RpcErrorKind } from "../providers/errors";
+import { RpcError } from "../providers/errors";
 import type { RpcPool } from "../providers/pool";
-import { PageValidationError, prepareStatePage, type PageValidationReason } from "../state/prepare-page";
+import type { BlockLogs } from "./block-logs";
 import { createGetLogsByBlockHash, type LogFilter, type LogRangeRequest, type PrepareLogPage } from "./get-logs";
 import type { HeadTracker } from "./head-tracker";
 import type { BlockInterval } from "./intervals";
+import { prepareJournalPage } from "./journal-page";
 import { RangeLogSource } from "./source";
 import type { LogPage, LogSource } from "./types";
 
-const errorKinds = {
-  range: "invalid-request",
-  "journal-mismatch": "journal-mismatch",
-  malformed: "invalid-response",
-  inconsistent: "invalid-response",
-} as const satisfies Record<PageValidationReason, RpcErrorKind>;
-
 /**
- * Validate inside the provider's operation so a rejected page can fail over before it is returned.
- * After a journal mismatch, head-moved tells the caller to poll and handle any rollback first.
+ * Pages are checked against the head journal (`prepareJournalPage`).
  *
  * Blocks whose hash the head journal holds (the reorg window) are read one by one BY HASH: the
  * answer is for that exact block or an error, never a lagging backend's empty page. Older blocks
  * (catch-up) are read by range. `tipByBlockHash: false` keeps everything on ranges.
  * By hash costs one request per block, a range page two (logs + head guard), so a reader that stays
  * well behind the head (discovery) sets `maxBlocksByHash` and takes one range page for longer requests.
+ * With `blockLogs`, a block read by hash comes from the copy every reader of the chain shares (D55).
  */
 export class JournalLogSource implements LogSource {
   readonly chain: NormalizedChain;
@@ -32,6 +26,7 @@ export class JournalLogSource implements LogSource {
   private readonly maxBlocksByHash: bigint | undefined;
   private readonly ranges: RangeLogSource;
   private readonly byHash: ReturnType<typeof createGetLogsByBlockHash> | undefined;
+  private readonly blockLogs: BlockLogs | undefined;
 
   constructor(options: {
     pool: RpcPool;
@@ -39,8 +34,9 @@ export class JournalLogSource implements LogSource {
     tracker: Pick<HeadTracker, "headers">;
     /** A request for more blocks than this goes by range as a whole. Unset: every journaled block by hash. */
     maxBlocksByHash?: number;
+    blockLogs?: BlockLogs;
   }) {
-    const { pool, config, tracker, maxBlocksByHash } = options;
+    const { pool, config, tracker, maxBlocksByHash, blockLogs } = options;
     if (maxBlocksByHash !== undefined && (!Number.isSafeInteger(maxBlocksByHash) || maxBlocksByHash < 1)) {
       throw new Error("Invalid by-hash block limit");
     }
@@ -50,6 +46,7 @@ export class JournalLogSource implements LogSource {
     const prepare: PrepareLogPage = (page, expected) => this.prepare(page, expected);
     this.ranges = new RangeLogSource({ pool, config, preparePage: prepare });
     this.byHash = config.getLogs.tipByBlockHash === false ? undefined : createGetLogsByBlockHash(pool, prepare);
+    this.blockLogs = blockLogs;
   }
 
   async page(request: LogRangeRequest): Promise<LogPage> {
@@ -66,7 +63,7 @@ export class JournalLogSource implements LogSource {
     // the journal is contiguous up to the head; a hole means the request outran the tracker
     if (!header) throw new RpcError(`Head journal has no block ${fromBlock}`, { method: "eth_getLogs", knownKind: "head-moved" });
     try {
-      const page = await this.byHash(header, filter as LogFilter);
+      const page = this.blockLogs ? await this.blockLogs.at(header, filter as LogFilter) : await this.byHash(header, filter as LogFilter);
       return { ...page, blockHash: header.hash };
     } catch (error) {
       if (!(error instanceof RpcError) || error.kind !== "behind-head") throw error;
@@ -77,11 +74,6 @@ export class JournalLogSource implements LogSource {
   }
 
   private prepare(page: LogPage, expected: BlockInterval): LogPage["logs"] {
-    try {
-      return prepareStatePage(page, expected, this.tracker.headers());
-    } catch (error) {
-      if (!(error instanceof PageValidationError)) throw error;
-      throw new RpcError(error.message, { method: "eth_getLogs", knownKind: errorKinds[error.reason], cause: error });
-    }
+    return prepareJournalPage(page, expected, this.tracker.headers());
   }
 }

@@ -19,7 +19,13 @@ State streams read every journaled block by hash. Discovery, 32 blocks behind th
 Discovery takes one page a run and a page read by hash is one block, so after a cycle with two new
 blocks it trails its pin by a block until a longer span goes by range; with a head polled on the
 slots that can last for good (seen on the VPS, 2026-12-08). The tip read starts from its coverage (D53).
-A page read by hash needs no further check. A range page is pinned to block numbers, so the state
+The runner's readers share one read per block (D55, `logs/block-logs.ts`): the first reader of a
+journaled block reads it by topic alone with every event any reader has asked for, each reader gets
+what its own filter would, and the copy is kept while the journal holds the block. So the state
+streams, the tip and discovery, whose pin was the head 32 blocks earlier, cost one `getLogs` per
+block together, and discovery trailing its pin costs nothing more. After a start, a reader's first
+request with events the copies lack reads the block again with them added. Range pages stay each
+reader's own. A page read by hash needs no further check. A range page is pinned to block numbers, so the state
 poller re-reads its end header and the head before applying it. When no endpoint knows a journaled
 hash (the block was orphaned after the head poll, or has not reached them), the page fails as
 `head-moved` and the poller retries after the next head poll.
@@ -116,8 +122,10 @@ end decides its place:
   (the catch-up group) in one more page read side by side, one page per group per cycle.
 
 Each deployment commits its part of the page on its own: records, both coverage streams and, for
-v2, the check that `allPairsLength` at the page's end equals the registry's count to that block and
-that the `PairCreated` counts run without a gap. A rejected log or a failed check withholds only
+v2, the check that the `PairCreated` counts run without a gap up to the registry's count to the
+page's end. A factory's `allPairsLength` at the page's end must equal that count too; it is read
+once 128 blocks have passed since it last matched, so at start and after a failed check on every
+cycle until it matches (D54). A rejected log or a failed check withholds only
 that deployment (`incomplete`, read again next cycle); the others commit and the runner goes on.
 An endpoint error fails the cycle and it is tried again (D39). A deployment with no coverage
 counts as covered to the block before its deploy block, so one deployed within the lag needs no
@@ -266,14 +274,16 @@ endpoint has, or a page every endpoint answers wrongly, goes straight back (D49)
 
 Each runner cycle takes one head observation and hands it, unless `--discovery-only`, to the state
 workflows and then, when the head moved, to discovery, so discovery delays no publish (D51). The
-cycle's reads are the head (the block and its confirmation on a second endpoint), discovery (one `getLogs` for every deployment, one multicall of
-the v2 factory counts), one for the creation logs after discovery's pin (D53) and one log query per
+cycle's reads are the head (the block and its confirmation on a second endpoint), discovery (one `getLogs` for every deployment, and every 128 blocks
+one multicall of the v2 factory counts), one for the creation logs after discovery's pin (D53) and one log query per
 state family (v2 `Sync`, v4 PoolManager, v3 pools), by hash or by range. More registered protocols
 add no discovery request. The 48-hour soak of all three
 families measured 7.18 requests per block: 2.1 for the head, 4.3 `getLogs`, 0.8 `eth_call`; per
 cycle 10.9, as a cycle covered about 1.5 blocks. Keeping the three state queries apart was chosen
 over one merged query: v4 keeps its address filter, so replaying a gap reads only the PoolManager's
-logs, not every v2 and v3 log on the chain. A cycle that finds no new block sends one.
+logs, not every v2 and v3 log on the chain. That holds for range pages; a block read by hash is
+read once for every reader (D55, above), so with ETH's slots a new block costs one `getLogs` in
+all. A cycle that finds no new block sends one.
 The runner waited `pollIntervalMs` after a cycle's work, so in that soak cycles were 18.2 s apart.
 A chain with `headPollDelayMs` (ETH 4 s) now polls that long after the next block's slot starts
 and every second while that block is late; a head that has not moved runs the cycle once per 30 s,

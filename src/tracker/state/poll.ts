@@ -1,6 +1,7 @@
 import type { UnionOmit } from "viem";
 import type { ChainConfig } from "@/chains/types";
 import type { BlockRef } from "../discovery/types";
+import type { BlockLogs } from "../logs/block-logs";
 import { canonicalHeader, checkPin } from "../logs/canonical";
 import type { LogRangeRequest } from "../logs/get-logs";
 import type { HeadTracker } from "../logs/head-tracker";
@@ -47,6 +48,7 @@ export type StatePollerOptions<State extends object, Event> = {
   request: UnionOmit<LogRangeRequest, "fromBlock" | "toBlock">;
   onGap?: (gap: StateGap) => GapAction | Promise<GapAction>;
   metrics?: StreamMetrics;
+  blockLogs?: BlockLogs;
 };
 
 /**
@@ -88,7 +90,7 @@ export class StatePoller<State extends object, Event> {
     this.metrics = options.metrics;
     this.gapThreshold = BigInt(config.stateGapThresholdBlocks);
     this.reorgDepth = config.reorgDepth;
-    this.source = new JournalLogSource({ pool, config, tracker });
+    this.source = new JournalLogSource({ pool, config, tracker, blockLogs: options.blockLogs });
   }
 
   status(): StateStatus {

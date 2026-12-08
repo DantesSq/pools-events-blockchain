@@ -1000,8 +1000,64 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
     deployments covered to the pin. Fixed in the tip, the user's choice over making discovery reach
     its pin: deployments within `TIP_LAG_BLOCKS` (4) of the pin are read, from their lowest coverage
     end. Discovery itself still trails its pin by a block, so it commits a pool 33 blocks late.
-  - To check on the second deploy: about +1 `getLogs` per block, a `tip` timing of tens of ms, and
-    for a `new pools held at the tip` line, that its pool reaches Redis before discovery commits it.
+  - Second deploy (2026-12-08, 15:11–16:10 VPS time, one hour): 0 failed cycles; 37 pools held at
+    the tip, the same 37 discovery committed about 32 blocks later; the 11 between listed tokens
+    (all v4) joined their stream the next cycle, and none was counted again when discovery
+    committed it. `getLogs` per block 5.08 → 6.12 (all requests 8.71 → 9.89). A tip read took
+    152 ms on average (one `getLogs` round trip), 5.3 s at most (a timeout, then another
+    endpoint); it runs after the state steps and publishing, so no pool's update waits for it.
+    Block ages rose by 190–330 ms on average and head-moved errors from 9 to 30, in an hour with
+    more timeouts (29, not 20), rate limits (4, not 2) and one outage of every head endpoint; one
+    hour does not tell that apart from noise. Not checked: that a held pool reached Redis before
+    discovery committed it (the pool counts were read, not Redis).
+  - To watch over a day: the head-moved errors, which reads they come from, and whether they
+    follow the rate-limit cooldowns (the tip's extra `getLogs` spends the endpoints' budget).
+- **Fewer requests per block** (2026-12-08). The second D53 hour sent 9.89 per block: 6.12
+  `getLogs`, 2.51 `getBlockByNumber` (the head and its confirmation) and 1.24 `eth_call` (mostly the
+  v2 factory counts). The `getLogs` are v2, v4 and v3 by hash, the tip, and discovery twice: once
+  one deployment is a block ahead of the others, its two groups each read a one-block page per run
+  and the gap never closes (the laptop's last long run, 2026-11-19, ended with `pages: 2`). Two
+  steps, the user's choice:
+  - Step 1, the v2 factory counts every 128 blocks (D54): done, offline. Expected `eth_call` about
+    1.24 → 0.25 per block.
+  - Step 2, one `getLogs` per block for every reader (D55): done, offline. Each journaled block is
+    read once by hash with every reader's events and filtered per reader on our side; discovery
+    reuses the copy made at the head (the user's choice), so both of its groups read for free;
+    range pages stay each reader's own. Expected `getLogs` about 6.1 → 1.2, about 4 requests per
+    block in all.
+  - What reuse gives up: discovery no longer reads a block again at 32 confirmations, so a log
+    missing from the one read at the head is missing for the state, the tip and the registry
+    alike. v2 keeps the pair count as a cross-check; v3 and v4 creations rest on that one read.
+  - To check on the VPS, against the second D53 hour. Two deploys of an hour each, or one hour
+    after both: then `eth_call` per block shows step 1 and `getLogs` step 2, but block ages, RSS
+    and errors cannot be told apart.
+    - About 10 minutes in: `getLogs` per block about 2–3 until the copies reach discovery's pin
+      (about 32 cycles), then about 1. Still about 6 means the shared read is not wired: stop.
+    - Over the hour: requests per block by method; block ages (v2 now pays the block's read, v4
+      and v3 wait for none); RSS (up to 65 blocks of logs are held); failed cycles and head-moved
+      errors.
+    - New pools, checked apart from the shared read (live RPC, the user's call): per creation
+      event, one address-filtered range `getLogs` over the hour's blocks, counted against the
+      registry's rows created in those blocks. The tip and discovery now filter the same copy, so
+      their lines agreeing proves nothing.
+  - Offline, `main.ts` and the workflows pass the shared read on by type only; the pollers' sharing
+    is tested (`tip-by-hash.test.ts`).
+  - Live check passed (2026-12-08, from the laptop, `logs/__tests__/block-logs.live.test.ts`,
+    25.7 minutes, 3,042 requests): 97 new blocks followed at the head, each read through
+    `BlockLogs` and by each reader's own request (v2 `Sync`, v3, v4 on the PoolManager, the
+    creations) on the runner's pool and on mevblocker, blastapi and drpc alone; 0 differences where
+    both answered. All 97 read again 32 blocks later: every copy made at the head equal to that
+    read, 0 differences; no reorg in the run. Per block 9 `Sync`, 21.7 v3 and 17.1 v4 logs, 0.1
+    creations (about 10 in all). mevblocker made 100 shared reads for the 97 blocks (3 to learn the
+    readers' events). Under the test's doubled load blastapi refused 223 of its shared reads
+    (compute units) and drpc 319 (429), so their comparisons cover fewer blocks; a failed shared
+    read is tried again by the next reader, as each reader's own read was before.
+- **Left for ETH** (agreed 2026-12-08), in this order: fewer requests (above); a watcher for every
+  chain that alerts when a head record is missing or discovery is `waiting` (channel and thresholds
+  to settle); the replica client importable as it is by the user's own consumer (the spread bot is
+  the user's); the day-long check of the head-moved errors, any time; then the connectors (Parked,
+  D33), before any new chain. Later: no time budget on the unit (`--max-seconds` optional; today the
+  2,000,000 s budget restarts it about every 23 days).
 - **Running it for good on the VPS** (decided 2026-12-07).
   - Two systemd units, kept in the repo (`deploy/systemd/`, installed by copying; `deploy/README.md`):
     `dex-v3-redis` (Redis on `127.0.0.1:6381`, no persistence, `noeviction`) and `dex-v3-tracker`
@@ -1141,6 +1197,8 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D51 | Head polls on a chain's slots (Phase 5 step 5, step A): with `headPollDelayMs` set (ETH 4,000 ms, provisional, as when a block reaches the endpoints is not measured), the next head poll is due at the head's timestamp + `blockTimeMs` + that delay; a head taken late is followed at once, a block not out yet is asked for every second, and a failed cycle still waits `pollIntervalMs`. There a head that has not moved (`unchanged`, `behind`, `pending-confirmation`) runs the cycle once per 30 s (`STILL_HEAD_STEP_MS`, half the head records' 60 s expiry, so a stalled chain keeps them), chosen 2026-12-08 over 12 s: as long as the slot itself, 12 s would have run a full cycle on the old head, pair selection included, for every block later than about 5 s, and published that block after it. `recovery-required` runs the cycle at once, so the steps stop the run; chains without slots run it on every poll, as before. Discovery runs after the state steps, so it delays no publish; a pool it finds joins its stream on the next step, 32 blocks after its creation as before, and discovery stays owed while a state step fails before it. New `head-age` timing on the head stream. Updates D28's and D41's order (discovery first) | `src/tracker/runner/poll-schedule.ts`, `src/main.ts`, `src/chains/types.ts`, `src/chains/ethereum.ts` |
 | D52 | Steady step CPU, after a 15-minute profile on the VPS (2026-12-08) found about 7 of a cycle's 8.5 s in SQLite scans and state copies: each step's selection reads the registry again only when the whitelist's token set changed or a pool was added, seen from the highest rowid of `pools` (pools are only inserted, never deleted, and `discover` and `reconcile-v2` cannot run beside the runner); eligibility, membership and repairs still run every step, so a pool discovery adds joins on the next step as before. v4 and v3 plan repairs on `stream.states()`, the held states without a copy. Migration 004 indexes `pools (chain, family, source_address, created_block)` for head discovery's discrepancy page and v2 pair count | `src/tracker/state/registry-pools.ts`, `src/tracker/db/repositories/pools.ts`, `src/tracker/db/migrations/004-pools-created-block.ts`, `src/tracker/v{2,3,4}/selection/`, `src/tracker/v{2,3,4}/workflow/workflow.ts` |
 | D53 | New pools from their creation (D19 without the connectors' candidate index): after each discovery run, `TipPools` reads the creation logs of the blocks after discovery's coverage up to the head, through discovery's own log source (a block or two by hash, a longer span as one range page), for the deployments discovery has covered to within `TIP_LAG_BLOCKS` (4) of its pin, from the lowest of their coverage ends, so the registry and the tip meet without a gap (first deployed reading only deployments covered to the pin: discovery trails its pin by a block after any cycle with two new blocks, so the tip read nothing after start). The pools are held in memory only and selection offers registry ∪ held, so a pool between listed tokens is admitted on the next step by the usual snapshot at the stream's cursor, which has reached the head they were read at. A held pool whose block no longer matches the head journal is offered no more, and is let go once discovery covers its block. A deployment whose page holds a rejected log is skipped at the tip; discovery withholds it at its pin as before; a page from an address not asked for, or one that does not cover its blocks, stops the runner as it does discovery. The Redis publisher takes a pool's facts from the tip too while the registry does not hold it (one pool id has one set of facts), and a pool whose facts it does not know yet, as after a restart before the tip is read, is tried again at the next publish rather than left out until its state changes (the user's choice, 2026-12-08). Checkpoints and restores need no registry row. Not with `--discovery-only`. No migration, no chain-file change. Updates D33 (new pairs are no longer parked) and D51's "32 blocks after its creation" | `src/tracker/discovery/tip-pools.ts`, `src/tracker/state/registry-pools.ts`, `src/tracker/db/repositories/pools.ts`, `src/redis/publisher.ts`, `src/tracker/v{2,3,4}/workflow/workflow.ts`, `src/main.ts` |
+| D54 | Head discovery reads a v2 factory's `allPairsLength` (one multicall at the page's end) once 128 blocks (`PAIR_COUNT_EVERY_BLOCKS`) have passed since its count last matched the registry, not on every run (the user's choice, 2026-12-08); at start and after a failed check on every run until it matches, counted from that match, not from block numbers, so a cycle of two blocks cannot skip it. Between reads a page with `PairCreated` logs still checks their counts against the registry's, which catches a missed pair at the next one; a missed pair with none after it shows at the next read. Updates D30's per-block count | `src/tracker/discovery/head.ts` |
+| D55 | One `getLogs` per block for every reader of the runner (the user's choice, 2026-12-08): `BlockLogs`, shared by the state pollers', the tip's and discovery's `JournalLogSource`, reads a journaled block once by hash, by topic alone, with every event any reader has asked for, and gives each reader what its own filter (events, addresses) would; the copy is kept by block hash while the head journal holds the block, so discovery takes its pin's page from the copy made when that block was the head instead of reading it again at 32 confirmations (the user's choice). A reader whose events a copy lacks, as on a reader's first request after a start, reads the block again with them added; a failed read is not kept; a filter a copy cannot answer (no event, indexed arguments, an empty address list) reads for itself. Range pages, and so gap replays, stay each reader's own. Page validation against the journal moves to `logs/journal-page.ts` for both. Updates D44's "each family keeps its own state log query" for blocks read by hash | `src/tracker/logs/block-logs.ts`, `src/tracker/logs/journal-page.ts`, `src/tracker/logs/journal-source.ts`, `src/tracker/state/poll.ts`, `src/tracker/v{2,3,4}/workflow/workflow.ts`, `src/main.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 P1–P3 wait with the connectors (D33).

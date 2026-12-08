@@ -72,7 +72,14 @@ function setup(options: { pin?: bigint; logs?: CreationLog[]; maxLag?: number } 
   const discovery = new HeadDiscovery({ db, pool, logs: source,
     config: { ...ETHEREUM, discoveryMaxLagBlocks: options.maxLag ?? ETHEREUM.discoveryMaxLagBlocks },
     tracker: { headers: () => headers }, log: { warn: (message) => warnings.push(message) } });
-  return { db, pin, pool, source, discovery, warnings, multicalls, countOffsets, state };
+  /** moves the journal, and so the pin, `blocks` further */
+  const advance = (blocks: bigint) => {
+    for (let step = 0n; step < blocks; step++) {
+      const number = headers.at(-1)!.number + 1n;
+      headers.push({ number, hash: hash(`journal:${number}`), parentHash: headers.at(-1)!.hash });
+    }
+  };
+  return { db, pin, pool, source, discovery, warnings, multicalls, countOffsets, state, advance };
 }
 
 function cover(db: TrackerDb, deployment: DiscoveryDeployment, to: bigint) {
@@ -170,6 +177,52 @@ describe("head discovery at the tip", () => {
     expect(t.multicalls[0]!.blockNumber).toBe(t.pin.number - 1n);
     expect(countPools(t.db, v2.target)).toBe(1);
     expect(countPools(t.db, sushi.target)).toBe(0);
+  });
+});
+
+describe("head discovery's v2 factory counts", () => {
+  const blocksOf = (multicalls: { blockNumber: bigint }[]) => multicalls.map(({ blockNumber }) => blockNumber);
+
+  it("reads them again once 128 blocks have passed since they last matched", async () => {
+    const t = setup({ logs: [pairLog({ deployment: v2, blockNumber: v4.deployBlock + 100n, pairCount: 1n })] });
+    for (const deployment of all) cover(t.db, deployment, t.pin.number - 1n);
+    await t.discovery.run();
+    t.advance(127n);
+    expect(of(await t.discovery.run(), v2)).toMatchObject({ status: "committed", coveredTo: t.pin.number + 127n });
+    t.advance(1n);
+    await t.discovery.run();
+    expect(blocksOf(t.multicalls)).toEqual([t.pin.number, t.pin.number + 128n]);
+  });
+
+  it("reads them every cycle while one differs from the registry, and stops once it matches", async () => {
+    const t = setup();
+    for (const deployment of all) cover(t.db, deployment, t.pin.number - 1n);
+    t.countOffsets.set(sushi.target.sourceAddress, 1n);
+    expect(of(await t.discovery.run(), sushi).status).toBe("incomplete");
+    // withheld, sushi reads behind the others from now on, and only its count is owed
+    t.advance(1n);
+    expect(of(await t.discovery.run(), sushi).status).toBe("incomplete");
+    t.countOffsets.clear();
+    t.advance(1n);
+    expect(of(await t.discovery.run(), sushi)).toMatchObject({ status: "committed", coveredTo: t.pin.number + 1n });
+    t.advance(1n);
+    await t.discovery.run();
+    expect(t.multicalls.map(({ blockNumber, factories }) => [blockNumber, factories.length]))
+      .toEqual([[t.pin.number, 3], [t.pin.number, 1], [t.pin.number + 1n, 1]]);
+  });
+
+  it("withholds a factory whose PairCreated count skips a pair between reads, without reading it", async () => {
+    const t = setup({ logs: [pairLog({ deployment: v2, blockNumber: v4.deployBlock + 100n, pairCount: 1n }),
+      pairLog({ deployment: v2, blockNumber: v4.deployBlock + 101n, pairCount: 3n, token1: address(3) })] });
+    for (const deployment of all) cover(t.db, deployment, t.pin.number - 1n);
+    await t.discovery.run();
+    t.advance(1n);
+    const result = await t.discovery.run();
+    expect(of(result, v2)).toMatchObject({ status: "incomplete", coveredTo: t.pin.number });
+    expect(of(result, sushi).status).toBe("committed");
+    expect(countPools(t.db, v2.target)).toBe(1);
+    expect(t.warnings.some((message) => message.includes("(not read)"))).toBe(true);
+    expect(blocksOf(t.multicalls)).toEqual([t.pin.number]);
   });
 });
 

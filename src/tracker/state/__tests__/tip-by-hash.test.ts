@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { parseAbiItem, toEventSelector, type Hash } from "viem";
 import { UNIV2_SYNC_EVENT } from "@/pools/v2/protocols/univ2-abi";
+import { BlockLogs } from "../../logs/block-logs";
 import { HeadTracker } from "../../logs/head-tracker";
+import type { BlockHeader } from "../../logs/types";
 import { readAll } from "../../logs/__tests__/read-all";
 import { JournalLogSource } from "../../logs/journal-source";
 import { StatePoller } from "../poll";
@@ -89,6 +92,68 @@ describe("journal log source: by hash inside the reorg window", () => {
     const t = chainHarness(chain, { tipByBlockHash: true });
     const source = new JournalLogSource({ pool: t.pool, config: t.config, tracker: { headers: () => [chain[10]!, chain[12]!] } });
     await expect(readAll(source, { ...request, fromBlock: 10n, toBlock: 12n })).rejects.toMatchObject({ kind: "head-moved" });
+  });
+});
+
+describe("journal log sources sharing one read per block (D55)", () => {
+  function shared(chain: BlockHeader[]) {
+    const t = chainHarness(chain, { tipByBlockHash: true });
+    // the harness's logs carry no topic: give them the requested event's, as a node's would have
+    t.onLogs((_endpoint, _query, logs) => logs.map((entry) => ({ ...entry, topics: [toEventSelector(UNIV2_SYNC_EVENT)] })));
+    const tracker = { headers: () => chain.slice(9) };
+    const blockLogs = new BlockLogs({ pool: t.pool, tracker });
+    return { ...t, tracker, blockLogs };
+  }
+
+  it("reads a journaled block once for every source, a source further behind included", async () => {
+    const chain = branch(12);
+    const t = shared(chain);
+    const head = new JournalLogSource({ pool: t.pool, config: t.config, tracker: t.tracker, blockLogs: t.blockLogs });
+    const behind = new JournalLogSource({ pool: t.pool, config: t.config, tracker: t.tracker, blockLogs: t.blockLogs, maxBlocksByHash: 2 });
+    const first = await readAll(head, { ...request, fromBlock: 10n, toBlock: 12n });
+    const second = await readAll(behind, { ...request, fromBlock: 11n, toBlock: 12n });
+    expect(t.logCalls.map((call) => call.byHash)).toEqual([chain[10]!.hash, chain[11]!.hash, chain[12]!.hash]);
+    expect(second.map(({ logs }) => logs)).toEqual(first.slice(1).map(({ logs }) => logs));
+    expect(second.map(({ blockHash }) => blockHash)).toEqual([chain[11]!.hash, chain[12]!.hash]);
+  });
+
+  it("asks for a new head poll when no endpoint knows a journaled hash", async () => {
+    const chain = branch(12);
+    const t = shared(chain);
+    for (const endpoint of t.endpoints) endpoint.missing.add(chain[12]!.hash);
+    const source = new JournalLogSource({ pool: t.pool, config: t.config, tracker: t.tracker, blockLogs: t.blockLogs });
+    await expect(source.page({ ...request, fromBlock: 12n, toBlock: 12n })).rejects.toMatchObject({ kind: "head-moved" });
+  });
+
+  it("gives two state pollers one read of each new block, each applying only its own logs", async () => {
+    const chain = branch(12);
+    const t = chainHarness(chain, { tipByBlockHash: true });
+    const other = parseAbiItem("event Other(uint256 value)");
+    const [sync, otherTopic] = [toEventSelector(UNIV2_SYNC_EVENT), toEventSelector(other)];
+    t.onLogs((_endpoint, _query, logs) => logs.flatMap((entry) => [{ ...entry, topics: [sync] as [Hash] },
+      { ...entry, transactionHash: hash(`other:${entry.blockHash}`), transactionIndex: 1, logIndex: 1, topics: [otherTopic] as [Hash] }]));
+    const tracker = new HeadTracker({ pool: t.pool, config: t.config });
+    const blockLogs = new BlockLogs({ pool: t.pool, tracker });
+    const pollers = [{ family: "v2" as const, request }, { family: "v3" as const, request: { ...request, streamId: "state:other", event: other } }]
+      .map(({ family, request: each }) => {
+        const stream = new StateStream({
+          scope: { chain: "ETH", family, stream: family }, reorgDepth: t.config.reorgDepth,
+          initial: { cursor: chain[9]!, states: new Map([[pair, { events: [] as string[] }]]) },
+          decodeLog: (entry) => ({ poolId: entry.address, event: entry.topics[0]! }),
+          applyEvent: (draft, event) => { draft.events.push(event); return draft; },
+        });
+        return { stream, poller: new StatePoller({ pool: t.pool, tracker, config: t.config, stream, request: each, blockLogs }) };
+      });
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const update = await tracker.poll();
+      for (const { poller } of pollers) await poller.poll(update);
+    }
+    t.setAll(branch(13));
+    const before = t.logCalls.length;
+    const update = await tracker.poll();
+    for (const { poller } of pollers) expect(await poller.poll(update)).toMatchObject({ kind: "processed", pages: 1, cursor: { number: 13n } });
+    expect(t.logCalls.slice(before).map((call) => call.byHash)).toEqual([branch(13)[13]!.hash]);
+    expect(pollers.map(({ stream }) => stream.getState(pair)!.events)).toEqual([Array(4).fill(sync), Array(4).fill(otherTopic)]);
   });
 });
 

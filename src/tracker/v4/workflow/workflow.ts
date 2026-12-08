@@ -2,6 +2,7 @@ import type { ChainConfig } from "@/chains/types";
 import type { V4Deployment } from "@/pools/v4/core/types";
 import type { TrackerDb } from "../../db/open";
 import type { TipPools } from "../../discovery/tip-pools";
+import type { BlockLogs } from "../../logs/block-logs";
 import type { BlockRef } from "../../discovery/types";
 import type { HeadTracker } from "../../logs/head-tracker";
 import type { HeadUpdate } from "../../logs/types";
@@ -31,6 +32,7 @@ export type V4WorkflowOptions = {
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks">;
   deployment: Pick<V4Deployment, "poolManager" | "stateView" | "multicall3">;
   tip?: Pick<TipPools, "pools">;
+  blockLogs?: BlockLogs;
   metrics?: StreamMetrics;
 };
 
@@ -132,8 +134,8 @@ export class V4Workflow {
   }
 
   private track(stream: V4Stream): Tracked {
-    const { pool, tracker, config, metrics } = this.options;
-    return { stream, poller: createV4Poller({ pool, tracker, config, stream, metrics }) };
+    const { pool, tracker, config, metrics, blockLogs } = this.options;
+    return { stream, poller: createV4Poller({ pool, tracker, config, stream, metrics, blockLogs }) };
   }
 
   private update(tracked: Tracked, whitelist: EffectiveWhitelist): Promise<V4PoolsUpdate> {
