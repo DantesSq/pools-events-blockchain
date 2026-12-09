@@ -37,7 +37,7 @@ export async function readV4Snapshot(
   ] as const), at);
 
   const words: { poolId: PoolId; tickSpacing: number; wordPos: number }[] = [];
-  
+
   requests.forEach(({ poolId, tickSpacing, band }, i) => {
     const slot0 = heads[2 * i]!;
     const liquidity = heads[2 * i + 1]!;

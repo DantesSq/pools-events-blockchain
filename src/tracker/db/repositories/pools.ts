@@ -234,6 +234,22 @@ export function listPoolsByTokens(
     .map(toTokenPairPool);
 }
 
+/** Pools of one family with EITHER token in `tokens`: who a token's pools reach, for `tools/connectors-probe`. */
+export function listPoolsTouching(
+  db: TrackerDb,
+  scope: Pick<PoolScope, "chain" | "family">,
+  tokens: Iterable<Address>
+): TokenPairPool[] {
+  const list = JSON.stringify([...new Set([...tokens].map((token) => token.toLowerCase()))]);
+  return db
+    .query<TokenPairRow, [string, string, string, string]>(
+      `SELECT ${TOKEN_PAIR_COLUMNS} FROM pools WHERE chain = ? AND family = ? ` +
+        "AND (token0 IN (SELECT value FROM json_each(?)) OR token1 IN (SELECT value FROM json_each(?))) ORDER BY pool_id"
+    )
+    .all(scope.chain, scope.family, list, list)
+    .map(toTokenPairPool);
+}
+
 /**
  * Moves whenever a pool is added, and only then: pools are only ever inserted (`upsertPools` skips
  * a stored one, nothing deletes), so a new row raises the highest rowid, while the updates touch

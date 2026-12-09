@@ -78,7 +78,7 @@ describe("cex tokens probe", () => {
     const now = Date.now();
     applySourceRefresh(db, { chain: "ETH", source: "manual", entries: manual, now, gracePeriodMs: 0 });
     applySourceRefresh(db, { chain: "ETH", source: BINANCE_SOURCE_ID, entries: targets(A), now, gracePeriodMs: 0 });
-    expect(storedWhitelist(db, ETHEREUM).tokens.has(A)).toBe(true);
+    expect(storedWhitelist(db, ETHEREUM, [BINANCE_SOURCE_ID]).tokens.has(A)).toBe(true);
     const cex = parseCexTokens([
       chainRow("Gate:A", [{ chain: "ETH", contractAddress: A }]), chainRow("XT:A", [{ chain: "ETH", contractAddress: A }]),
       chainRow("Gate:B", [{ chain: "ETH", contractAddress: B }]),

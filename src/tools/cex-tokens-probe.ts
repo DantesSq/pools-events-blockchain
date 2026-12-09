@@ -62,16 +62,16 @@ export async function whitelistOf(config: ChainConfig, lists: ReadonlyMap<string
   } finally { db.close(); }
 }
 
-/** What the tracker follows today: the manual list and Binance's, as its last run stored them. */
-export function storedWhitelist(db: TrackerDb, config: ChainConfig): EffectiveWhitelist {
+/** What the tracker follows from the lists its last run stored: the manual one and these sources. */
+export function storedWhitelist(db: TrackerDb, config: ChainConfig, sources: readonly string[]): EffectiveWhitelist {
   const settings = defaultWhitelistConfig(config);
-  settings.sources[BINANCE_SOURCE_ID] = { enabled: true };
+  for (const id of sources) settings.sources[id] = { enabled: true };
   return createWhitelistManager({ db, config: settings, sources: [] }).effective();
 }
 
 export async function probe(db: TrackerDb, config: ChainConfig, cex: CexTokens): Promise<string[]> {
   const { chain } = config;
-  const stored = storedWhitelist(db, config);
+  const stored = storedWhitelist(db, config, [BINANCE_SOURCE_ID]);
   const manual = await createManualSource({ filePath: manualTokenFile(chain) }).fetch(chain);
   const inStored = cex.tokens.filter(({ address }) => stored.tokens.has(address)).length;
 
