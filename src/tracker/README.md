@@ -168,6 +168,7 @@ bun --no-env-file src/tools/cex-tokens-probe.ts ETH
 bun --no-env-file src/tools/connectors-probe/main.ts ETH --db=<copy of the database> --save=<prices file>
 bun --no-env-file src/tools/census.ts ETH v4 --max-requests=1800 --max-seconds=900
 bun --no-env-file src/tools/discover.ts ETH v3 uniswap --max-requests=5000 --max-seconds=3600
+bun --no-env-file src/tools/discover.ts ETH v3 sushiswap --max-requests=5000 --max-seconds=3600
 bun --no-env-file src/tools/discover.ts ETH v2 uniswap --source=logs --max-requests=300 --max-seconds=600
 ```
 
@@ -213,7 +214,7 @@ price has left its band. The report lists its last step under `lastV4Steps` and 
 under `finalV4Checkpoints`.
 
 v3: one stream for every v3 fork of the chain (D42), stepped after v4 on the same head update. It holds every registry pool of a registered factory whose both tokens are
-whitelisted and whose protocol's fee cannot move (Uniswap today), each with a tick band read from
+whitelisted and whose protocol's fee cannot move (Uniswap and SushiSwap on ETH, D62), each with a tick band read from
 the pool contract itself. Its logs are one query by topic; a log of a pool it does not hold is
 dropped undecoded. Checkpoints follow v2's schedule; a gap longer than `stateGapThresholdBlocks` is
 read again as a snapshot. The report lists its last step under `lastV3Step` and its last save

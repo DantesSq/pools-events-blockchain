@@ -17,7 +17,8 @@ import { address, hash, initializeLog, pairLog, poolCreatedLog, v2, v3, v4 } fro
 
 const sushi = findDiscoveryDeployment("ETH", "v2", "sushiswap");
 const pancake = findDiscoveryDeployment("ETH", "v2", "pancakeswap");
-const all = [v2, pancake, sushi, v3, v4];
+const sushiV3 = findDiscoveryDeployment("ETH", "v3", "sushiswap");
+const all = [v2, pancake, sushi, v3, sushiV3, v4];
 const pairCreated = toEventSelector(v2.creationEvent.event);
 
 const databases: TrackerDb[] = [];
@@ -124,11 +125,11 @@ describe("head discovery at the tip", () => {
       .toEqual([pairCreated, toEventSelector(v3.creationEvent.event), toEventSelector(v4.creationEvent.event)]);
     expect(t.multicalls).toEqual([{ blockNumber: t.pin.number, factories: [v2, pancake, sushi].map(({ target }) => target.sourceAddress) }]);
     expect(result.deployments.map(({ status, inserted }) => [status, inserted]))
-      .toEqual([["committed", 1], ["committed", 0], ["committed", 1], ["committed", 1], ["committed", 1]]);
+      .toEqual([["committed", 1], ["committed", 0], ["committed", 1], ["committed", 1], ["committed", 0], ["committed", 1]]);
     for (const deployment of all) {
       expect(coverage(t.db, deployment)).toEqual([[{ from: deployment.deployBlock, to: t.pin.number }],
         [{ from: t.pin.number - 1n, to: t.pin.number }]]);
-      expect(countPools(t.db, deployment.target)).toBe(deployment === pancake ? 0 : 1);
+      expect(countPools(t.db, deployment.target)).toBe(deployment === pancake || deployment === sushiV3 ? 0 : 1);
     }
   });
 
@@ -145,7 +146,7 @@ describe("head discovery at the tip", () => {
     const t = tipWorld({ v3Data: "0x" });
     const result = await t.discovery.run();
     expect(statuses(result)).toEqual(["v2:uniswap:committed", "v2:pancakeswap:committed", "v2:sushiswap:committed",
-      "v3:uniswap:incomplete", "v4:uniswap:committed"]);
+      "v3:uniswap:incomplete", "v3:sushiswap:committed", "v4:uniswap:committed"]);
     expect(of(result, v3)).toMatchObject({ rejected: 1, coveredTo: t.pin.number - 2n });
     expect(coverage(t.db, v3)[0]).toEqual([{ from: v3.deployBlock, to: t.pin.number - 2n }]);
     expect(countPools(t.db, v3.target)).toBe(0);
@@ -235,7 +236,7 @@ describe("head discovery lag", () => {
     cover(t.db, v4, t.pin.number);
     const result = await t.discovery.run();
     expect(statuses(result)).toEqual(["v2:uniswap:committed", "v2:pancakeswap:committed", "v2:sushiswap:waiting",
-      "v3:uniswap:waiting", "v4:uniswap:up-to-date"]);
+      "v3:uniswap:waiting", "v3:sushiswap:waiting", "v4:uniswap:up-to-date"]);
     expect(result.pages).toBe(2);
     expect(t.source.requests.map(({ streamId, fromBlock, toBlock, address }) => [streamId, fromBlock, toBlock, address])).toEqual([
       ["discovery:head", t.pin.number, t.pin.number, [pancake.target.sourceAddress]],

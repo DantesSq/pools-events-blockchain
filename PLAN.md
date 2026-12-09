@@ -859,11 +859,30 @@ v2 runs on the real databases (one bounded hour so far). What is left before it 
 - **v4 pools with hooks** (D61, 2026-12-09, offline): hooks of class 0 and 1 tracked, v4 records
   carry `hooks`. Deployed with the connectors after the day-long check; the bot's checkout and the
   tracker update together (D57), as the client now requires `hooks` on a v4 record.
-- **Next, one step each**: SushiSwap v3, then PancakeSwap v3, through the v3 candidate lane
-  (`V3_CANDIDATE_VENUES`, conformance against the real deployment before promotion).
+- **SushiSwap v3 on ETH** (D62, 2026-12-09, offline plus a read-only live check): registered beside
+  Uniswap. Its tiers, `slot0`, events and decoders are Uniswap's own objects, so the one v3 log
+  query reads both forks; only the router differs (the original SwapRouter).
+  - Checked at block 26,594,663 from the laptop (mevblocker skipped): tiers 100/500/3000/10000 →
+    1/10/60/200 and 2500 off; offline CREATE2 equals `getPool` for WETH/USDC, WETH/USDT and WBTC/WETH
+    at 500 and 3000; position manager, quoter and router name the factory; `feeProtocol` 68; deploy
+    block 16,955,547 (code there, none one block before). 69 requests counted, most of them
+    blastapi and drpc 429s ridden out, plus a first run that stopped at a 429 before printing its count.
+  - Depth at that block, +2% from the in-range liquidity alone (no tick crossings): WETH/USDC 0.3%
+    16 WETH (~$24k), WETH/USDT 0.3% 18k USDT, WBTC/WETH 0.3% 77 WETH; the three 0.05% pools under
+    0.1 of a unit, empty. Thin beside Uniswap's.
+  - Registered directly, not through `V3_CANDIDATE_VENUES`: nothing in this repo reads that list,
+    and the v3 conformance live test works on registry pools, which exist only once discovered.
+  - Deploy, with the tracker stopped: first the deploy-block live test (one wrong "no code" answer
+    under the 429s would have ended the search late, and too late loses the first pools silently);
+    then `discover ETH v3 sushiswap` from 16,955,547 (head discovery leaves a deployment more than
+    10,000 blocks behind `waiting`). By Uniswap's run, about 9.64M blocks, ~1,400 pages and
+    ~4,100 requests, resumable past a 5,000 budget. Passes with 0 rejected, 0 flagged and the six
+    pools above in the registry; nothing offline has decoded a real Sushi `PoolCreated`, and only
+    five tiers were read. Then the v3 conformance live test.
+- **Next**: PancakeSwap v3 (its own `Swap`, `slot0` fee encoding and pool deployer).
 - **4h — connector tests**: one hop only, hub never expands, deny beats connector, a target or hub
-  listing beats connector, pools with a fee of 50% or more and hooked v4 pools neither make a
-  connector nor are tracked, a new registry pool makes its connector at the next refresh, a
+  listing beats connector, pools with a fee of 50% or more and v4 pools with hooks of class 2 or 3
+  neither make a connector nor are tracked, a new registry pool makes its connector at the next refresh, a
   connector whose target leaves is dropped after the grace period. Sync replay, gap → resnapshot,
   rollback → resyncing → re-read and whitelist admit/evict are covered by the 4e tests.
 
@@ -1304,6 +1323,7 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D59 | Connectors without a gate (the user's choice, 2026-12-09): every token neither whitelisted nor denied with a pool the tracking rule would admit with a target and one with a hub becomes a connector, found from the registry alone (0 requests), refreshed on a timer by the `auto-connector` source, opt-in with `--connectors`. Its pools are tracked by D17's rule; the bot judges depth and trust. Mass-removal threshold 1. Updates D17 (no floors anywhere), D18 (the registry on a timer, not the Sync stream), D20 (no gate), D33 (connectors no longer parked); P1–P3 dropped | Part 2 "Connectors (4d)"; `src/sources/auto-connector/`, `src/tracker/whitelist/connector-links.ts`, `src/tracker/runner/{args,whitelist}.ts`, `src/tracker/db/repositories/pools.ts` (`listPoolsTouching` on the token indexes) |
 | D60 | A pool with a fee of 50% or more is never tracked, in every family (the user's choice, 2026-12-09): 18,211 of ETH's 49,873 tracked v4 pools, no v3 pool, and no v2 fork. Updates D37's "no fee cap" | `src/tracker/clmm/fee-cap.ts`, `src/tracker/v3/selection/eligible.ts`, `src/tracker/v4/selection/eligible.ts` |
 | D61 | v4 pools with hooks of class 0 (never touch the swap) or class 1 (run before or after it, cannot change amounts) are tracked, the class worked out from the hooks address and fee as the registry does (the user's choice, 2026-12-09). Class 2 (dynamic fee) stays out under D60's cap, class 3 (returned deltas) because its swaps cannot be simulated. A class 1 hook may still refuse a sender or move liquidity just before a swap, so v4 records carry `hooks` (lowercase, the zero address for none), which the consumer also needs for the pool key; the parser requires it. On the copy: of 3,050 hooked pools between whitelisted tokens, 27 class 0, 153 class 1, 193 class 2, 2,677 class 3 (one contract alone, `0x4d8a…6888`, has 600 with connectors); +176 v4 pools tracked (31,838), and with connectors 61,177 pools and 2,583 connectors. Updates D35 | `src/tracker/v4/selection/eligible.ts`, `src/redis/{contract,records,publisher}.ts` |
+| D62 | SushiSwap v3 on ETH is a registered v3 protocol: Uniswap v3's code under another factory, so it reuses Uniswap's tiers, `slot0`, events and decoders as the same objects (forks sharing a topic0 must share its decoder), with the original SwapRouter (deadline in the struct, `multicall(bytes[])`). Deployment checked against the chain on 2026-12-09, deploy block 16,955,547. Registered without the candidate lane, which nothing reads | `src/pools/v3/protocols/sushiswap/`, `src/pools/v3/protocols/registry.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 | # | Item | Proposal |

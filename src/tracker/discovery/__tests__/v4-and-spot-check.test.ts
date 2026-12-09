@@ -98,7 +98,7 @@ describe("discoveryDeployments", () => {
   it("lists every registered v2, v3 and v4 deployment of a chain, with its creation event", () => {
     const all = discoveryDeployments("ETH");
     expect(all.map((d) => `${d.target.family}:${d.target.protocol}`).sort()).toEqual([
-      "v2:pancakeswap", "v2:sushiswap", "v2:uniswap", "v3:uniswap", "v4:uniswap",
+      "v2:pancakeswap", "v2:sushiswap", "v2:uniswap", "v3:sushiswap", "v3:uniswap", "v4:uniswap",
     ]);
     for (const d of all) {
       expect(d.target.sourceAddress).toBe(d.target.sourceAddress.toLowerCase() as Address);
