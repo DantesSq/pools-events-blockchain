@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import { toEventSelector, toHex, type Address } from "viem";
 import { getSqrtRatioAtTick } from "@/pools/v3/core/tick-math";
+import { pancakeSwapEvent } from "@/pools/v3/protocols/pancakeswap/__fixtures__/pool-events";
+import { PANCAKE_V3_SWAP_EVENT } from "@/pools/v3/protocols/pancakeswap/abi";
+import { PANCAKESWAP_V3 } from "@/pools/v3/protocols/pancakeswap/protocol";
 import { burnEvent, mintEvent, poolEventLog, swapEvent } from "@/pools/v3/protocols/uniswap/__fixtures__/pool-events";
 import { UNISWAP_V3_BURN_EVENT, UNISWAP_V3_INITIALIZE_EVENT, UNISWAP_V3_MINT_EVENT, UNISWAP_V3_SWAP_EVENT } from "@/pools/v3/protocols/uniswap/abi";
 import { UNISWAP_V3 } from "@/pools/v3/protocols/uniswap/protocol";
@@ -50,11 +53,12 @@ function apply(s: ReturnType<typeof stream>, number: number, logs: StateLog[]) {
 }
 
 describe("v3 state events of a chain", () => {
-  it("asks for every registered protocol's Swap, Mint and Burn, each read by its fork's decoder", () => {
+  it("asks for every registered protocol's Swap, Mint and Burn, each topic read by its one decoder", () => {
     const { events, decoders } = v3StateEvents("ETH");
-    expect(events).toEqual([UNISWAP_V3_SWAP_EVENT, UNISWAP_V3_MINT_EVENT, UNISWAP_V3_BURN_EVENT]);
+    // Sushi's are Uniswap's own; Pancake adds only its Swap
+    expect(events).toEqual([UNISWAP_V3_SWAP_EVENT, UNISWAP_V3_MINT_EVENT, UNISWAP_V3_BURN_EVENT, PANCAKE_V3_SWAP_EVENT]);
     expect([...decoders.keys()]).toEqual(events.map((event) => toEventSelector(event)));
-    for (const decoder of decoders.values()) expect(decoder).toBe(UNISWAP_V3.decodePoolEvent);
+    expect([...decoders.values()]).toEqual([...Object.values(UNISWAP_V3.poolEventDecoders), PANCAKESWAP_V3.poolEventDecoders.swap]);
   });
 
   it("refuses a chain with no v3 protocol", () => {
@@ -86,6 +90,12 @@ describe("v3 pool stream", () => {
     const s = stream();
     apply(s, 10, [swap(10, 1, 900n, 0), swap(10, 2, 800n, 1)]);
     expect(s.getState(POOL)).toEqual({ ...initial(), sqrtPriceX96: getSqrtRatioAtTick(2), tick: 2, liquidity: 800n, blockNumber: 10n });
+  });
+
+  it("takes a Pancake Swap the same way", () => {
+    const s = stream();
+    apply(s, 10, [swap(10, 1, 900n, 0), poolLog(10, pancakeSwapEvent({ sqrtPriceX96: getSqrtRatioAtTick(-3), tick: -3, liquidity: 700n }), 1)]);
+    expect(s.getState(POOL)).toEqual({ ...initial(), sqrtPriceX96: getSqrtRatioAtTick(-3), tick: -3, liquidity: 700n, blockNumber: 10n });
   });
 
   it("adds a Mint in range to the liquidity and both band ticks, and a Burn takes it back off", () => {

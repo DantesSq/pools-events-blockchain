@@ -78,13 +78,15 @@ describe("discovery-only runner", () => {
     expect(first.stderr).toBe(""); expect(first.code).toBe(0);
     expect(first.report).toMatchObject({ status: "completed", cycles: 1, lastCycle: { pages: 1 } });
     expect(statuses(first.report)).toEqual({ "v2:uniswap": ["committed", 1], "v2:pancakeswap": ["committed", 0],
-      "v2:sushiswap": ["committed", 0], "v3:uniswap": ["waiting", 0], "v3:sushiswap": ["waiting", 0], "v4:uniswap": ["committed", 1] });
+      "v2:sushiswap": ["committed", 0], "v3:uniswap": ["waiting", 0], "v3:sushiswap": ["waiting", 0], "v3:pancakeswap": ["waiting", 0],
+      "v4:uniswap": ["committed", 1] });
     expect(first.stdout).toContain("discovery 2 new; waiting v3:uniswap");
     const second = await run(defaults, "success", first.cwd);
     expect(second.code).toBe(0);
     expect(second.report.lastCycle.pages).toBe(0);
     expect(statuses(second.report)).toEqual({ "v2:uniswap": ["up-to-date", 0], "v2:pancakeswap": ["up-to-date", 0],
-      "v2:sushiswap": ["up-to-date", 0], "v3:uniswap": ["waiting", 0], "v3:sushiswap": ["waiting", 0], "v4:uniswap": ["up-to-date", 0] });
+      "v2:sushiswap": ["up-to-date", 0], "v3:uniswap": ["waiting", 0], "v3:sushiswap": ["waiting", 0], "v3:pancakeswap": ["waiting", 0],
+      "v4:uniswap": ["up-to-date", 0] });
   });
   it("withholds a factory whose count differs from the chain and keeps running", async () => {
     const t = await run(defaults, "bad-count");
@@ -98,7 +100,8 @@ describe("discovery-only runner", () => {
     expect(t.code).toBe(0);
     // the fixture's pin is 101 blocks after the PoolManager's deploy block: within the lag, so no backfill is needed
     expect(statuses(t.report)).toEqual({ "v2:uniswap": ["waiting", 0], "v2:pancakeswap": ["waiting", 0],
-      "v2:sushiswap": ["waiting", 0], "v3:uniswap": ["waiting", 0], "v3:sushiswap": ["waiting", 0], "v4:uniswap": ["committed", 1] });
+      "v2:sushiswap": ["waiting", 0], "v3:uniswap": ["waiting", 0], "v3:sushiswap": ["waiting", 0], "v3:pancakeswap": ["waiting", 0],
+      "v4:uniswap": ["committed", 1] });
     expect(t.report.lastCycle.deployments.at(-1).range).toEqual({ from: v4.deployBlock.toString(), to: pin.toString() });
   });
   it("refuses to start while another process writes its database, and starts once that one is gone", async () => {

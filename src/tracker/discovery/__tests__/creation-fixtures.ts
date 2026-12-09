@@ -10,6 +10,8 @@ import type { BlockOrderedSource, BlockRef, DiscoveryPage } from "../types";
 
 export const v2 = findDiscoveryDeployment("ETH", "v2", "uniswap");
 export const v3 = findDiscoveryDeployment("ETH", "v3", "uniswap");
+export const sushiV3 = findDiscoveryDeployment("ETH", "v3", "sushiswap");
+export const pancakeV3 = findDiscoveryDeployment("ETH", "v3", "pancakeswap");
 export const v4 = findDiscoveryDeployment("ETH", "v4", "uniswap");
 export const address = (n: number): Address => toHex(n, { size: 20 });
 export const hash = (name: string): Hash => keccak256(stringToHex(name));
@@ -34,15 +36,16 @@ export function pairLog(options: { deployment?: DiscoveryDeployment; token0?: Ad
     data: encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [pair, options.pairCount ?? 1n]) };
 }
 
-export function poolCreatedLog(options: { token0?: Address; token1?: Address; fee?: number; tickSpacing?: number;
-  pool?: Address; blockNumber?: bigint; logIndex?: number } = {}): CreationLog {
+export function poolCreatedLog(options: { deployment?: DiscoveryDeployment; token0?: Address; token1?: Address; fee?: number;
+  tickSpacing?: number; pool?: Address; blockNumber?: bigint; logIndex?: number } = {}): CreationLog {
+  const deployment = options.deployment ?? v3;
   const token0 = options.token0 ?? address(1);
   const token1 = options.token1 ?? address(2);
   const fee = options.fee ?? 500;
-  const venue = resolveV3Venue("uniswap", "ETH");
+  const venue = resolveV3Venue(deployment.target.protocol, "ETH");
   const pool = options.pool ?? venue.protocol.poolAddress(venue.deployment, token0, token1, fee);
-  return { ...envelope(v3, options.blockNumber), logIndex: options.logIndex ?? 0,
-    topics: encodeEventTopics({ abi: [v3.creationEvent.event], eventName: "PoolCreated", args: { token0, token1, fee } }) as CreationLog["topics"],
+  return { ...envelope(deployment, options.blockNumber), logIndex: options.logIndex ?? 0,
+    topics: encodeEventTopics({ abi: [deployment.creationEvent.event], eventName: "PoolCreated", args: { token0, token1, fee } }) as CreationLog["topics"],
     data: encodeAbiParameters([{ type: "int24" }, { type: "address" }], [options.tickSpacing ?? 10, pool]) };
 }
 

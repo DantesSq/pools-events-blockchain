@@ -56,8 +56,15 @@ export interface V3Protocol {
   /** Slipstream's `PoolCreated` has no `fee` and keys by `tickSpacing`: each fork reads its own. */
   decodePoolCreated(log: EventLog): V3PoolCreated;
 
-  /** `Swap`, `Mint` and `Burn` of one pool; Pancake's `Swap` carries two more fields under another topic0. */
-  decodePoolEvent(log: EventLog): V3PoolEvent;
+  /**
+   * One per event, because forks that share a topic0 must share its decoder (`v3StateEvents`):
+   * Pancake's `Swap` carries two more fields under another topic0, its `Mint` and `Burn` are Uniswap's.
+   */
+  readonly poolEventDecoders: {
+    swap(log: EventLog): V3SwapEvent;
+    mint(log: EventLog): V3LiquidityEvent;
+    burn(log: EventLog): V3LiquidityEvent;
+  };
 
   /**
    * "swap-router": deadline inside the 8-field struct, `multicall(bytes[])` (sushiswap, aerodrome).

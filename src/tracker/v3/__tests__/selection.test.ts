@@ -102,6 +102,18 @@ describe("v3 tracking rule", () => {
     expect(eligible.get(TARGET_USDC.poolId)).toMatchObject({ poolId: TARGET_USDC.poolId, tickSpacing: 200, fee: 10_000 });
   });
 
+  it("selects the pools of every registered v3 fork beside Uniswap's, each with its own tier", async () => {
+    const s = await setup();
+    const forks = [
+      v3Pool(WETH, USDT, { fee: 500, tickSpacing: 10, protocol: "sushiswap" }),
+      v3Pool(WETH, USDT, { fee: 2500, tickSpacing: 50, protocol: "pancakeswap" }),
+    ];
+    upsertPools(s.db, forks);
+    const eligible = eligibleOf(s);
+    expect([...eligible.keys()].sort()).toEqual(ids([...tracked, ...forks]));
+    for (const fork of forks) expect(eligible.get(fork.poolId)).toMatchObject({ fee: fork.fee, tickSpacing: fork.tickSpacing });
+  });
+
   it("leaves out a pool with a fee of 50% or more", async () => {
     const eligible = eligibleOf(await setup());
     expect(eligible.get(FEE_UNDER_HALF.poolId)).toMatchObject({ fee: 499_999 });

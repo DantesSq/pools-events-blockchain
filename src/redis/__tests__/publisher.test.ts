@@ -198,6 +198,27 @@ maybe("Redis publisher", () => {
     expect((await redis.changes("ETH")).map((change) => change.kind === "step" ? [change.seq, change.stream] : change.kind)).toEqual(["reset", [1, "v3"], [2, `v4:${MANAGER}`]]);
   });
 
+  it("publishes the v3 pools of every fork in the one v3 stream, each under its own protocol and factory", async () => {
+    const forks = [
+      v3Pool(WETH!, USDC!, { fee: 500, tickSpacing: 10 }),
+      v3Pool(WETH!, USDC!, { fee: 3000, tickSpacing: 60, protocol: "sushiswap" }),
+      v3Pool(WETH!, USDC!, { fee: 2500, tickSpacing: 50, protocol: "pancakeswap" }),
+    ];
+    const p = publisher(forks);
+    const band = { lower: -200, upper: 200, sorted: [-50, 50], ticks: new Map([
+      [-50, { liquidityGross: 1_000n, liquidityNet: 1_000n }], [50, { liquidityGross: 1_000n, liquidityNet: -1_000n }]]) };
+    const states = new Map<PoolId, V3TrackedState>(forks.map((fork) => [fork.poolId,
+      { sqrtPriceX96: 2n ** 96n, tick: 0, fee: fork.fee!, liquidity: 1_000n, blockNumber: 9n, band }]));
+    await p.publishV3(createV3Stream({ chain: "ETH", reorgDepth: 4, initial: { cursor: chain[9]!, states } }), timed(9));
+    for (const fork of forks) {
+      expect(await pool<WireV3Pool>("v3", fork.poolId)).toMatchObject({
+        family: "v3", protocol: fork.protocol, factory: fork.sourceAddress, fee: fork.fee, tickSpacing: fork.tickSpacing,
+      });
+    }
+    expect(new Set(forks.map(({ sourceAddress }) => sourceAddress)).size).toBe(3);
+    expect(await head("v3")).toMatchObject({ stream: "v3", pools: 3 });
+  });
+
   it("leaves out a v3 pool without liquidity, without a band, or with a state seen to be wrong, until liquidity arrives", async () => {
     const pools = [v3Pool(WETH!, USDC!), v3Pool(WETH!, token(3)), v3Pool(USDC!, token(3)), v3Pool(WETH!, token(4))];
     const p = publisher(pools);

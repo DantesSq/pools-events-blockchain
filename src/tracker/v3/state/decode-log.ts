@@ -12,8 +12,8 @@ export type V3StateEvents = { events: AbiEvent[]; decoders: ReadonlyMap<Hex, V3E
 
 /**
  * Every registered v3 protocol of the chain contributes its `Swap`, `Mint` and `Burn`. Forks that
- * share a topic0 must share its decoder (a Uniswap fork reuses Uniswap's); two decoders for one
- * topic would read the same log two ways, so that is a registry error.
+ * share a topic0 must share its decoder (a Uniswap fork reuses Uniswap's, Pancake its `Mint` and
+ * `Burn`); two decoders for one topic would read the same log two ways, so that is a registry error.
  */
 export function v3StateEvents(chain: NormalizedChain): V3StateEvents {
   const protocols = new Set(allV3Venues().filter((venue) => venue.deployment.chain === chain).map((venue) => venue.protocol));
@@ -21,13 +21,15 @@ export function v3StateEvents(chain: NormalizedChain): V3StateEvents {
   const events = new Map<Hex, AbiEvent>();
   const decoders = new Map<Hex, V3EventDecoder>();
   for (const protocol of protocols) {
-    for (const event of [protocol.events.swap, protocol.events.mint, protocol.events.burn]) {
+    for (const kind of ["swap", "mint", "burn"] as const) {
+      const event = protocol.events[kind];
+      const decode = protocol.poolEventDecoders[kind];
       const topic = toEventSelector(event);
       const known = decoders.get(topic);
-      if (known && known !== protocol.decodePoolEvent) {
+      if (known && known !== decode) {
         throw new Error(`Two v3 protocols on ${chain} decode ${event.name} (${topic}) differently`);
       }
-      decoders.set(topic, protocol.decodePoolEvent);
+      decoders.set(topic, decode);
       events.set(topic, event);
     }
   }

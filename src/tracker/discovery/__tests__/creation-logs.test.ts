@@ -7,7 +7,7 @@ import { BEFORE_SWAP_FLAG, BEFORE_SWAP_RETURNS_DELTA_FLAG } from "@/pools/v4/cor
 import { decodeCreationLog } from "../creation-logs";
 import type { CreationLog } from "../creation-logs/shared";
 import { discoveryDeployments } from "../targets";
-import { address, hash, initializeLog, pairLog, poolCreatedLog, recordedV4, v2, v3, v4 } from "./creation-fixtures";
+import { address, hash, initializeLog, pairLog, pancakeV3, poolCreatedLog, recordedV4, sushiV3, v2, v3, v4 } from "./creation-fixtures";
 
 describe("creation decoder envelope", () => {
   const invalid: [string, Partial<CreationLog>][] = [
@@ -92,6 +92,40 @@ describe("v3 creation decoder", () => {
   });
   it("rejects truncated ABI data", () => {
     expect(() => decodeCreationLog(v3, { ...poolCreatedLog(), data: "0x" })).toThrow();
+  });
+});
+
+describe("v3 creation decoder, with Uniswap, SushiSwap and PancakeSwap all on ETH", () => {
+  const forks = [v3, sushiV3, pancakeV3];
+
+  it("decodes each factory's PoolCreated, one topic for all three, under its own protocol and at its own address", () => {
+    const records = forks.map((deployment) => decodeCreationLog(deployment, poolCreatedLog({ deployment })).record);
+    expect(records.map(({ protocol, sourceAddress }) => [protocol, sourceAddress]))
+      .toEqual(forks.map(({ target }) => [target.protocol, target.sourceAddress]));
+    expect(records.map(({ protocol }) => protocol)).toEqual(["uniswap", "sushiswap", "pancakeswap"]);
+    expect(new Set(records.map(({ poolId }) => poolId)).size).toBe(3);
+  });
+
+  it("rejects a pool that another fork's factory would have made", () => {
+    const uniswapPool = decodeCreationLog(v3, poolCreatedLog()).record.poolId;
+    expect(() => decodeCreationLog(sushiV3, poolCreatedLog({ deployment: sushiV3, pool: uniswapPool }))).toThrow("CREATE2");
+    expect(() => decodeCreationLog(pancakeV3, poolCreatedLog({ deployment: pancakeV3, pool: uniswapPool }))).toThrow("CREATE2");
+    // Pancake's pools come from its PoolDeployer: an address derived from its factory is refused
+    const { protocol, deployment } = resolveV3Venue("pancakeswap", "ETH");
+    const { deployer: _, ...fromFactory } = deployment;
+    const fromFactoryPool = protocol.poolAddress(fromFactory, address(1), address(2), 500);
+    expect(() => decodeCreationLog(pancakeV3, poolCreatedLog({ deployment: pancakeV3, pool: fromFactoryPool }))).toThrow("CREATE2");
+  });
+
+  it("holds each fork to its own tiers: 2500 is Pancake's alone, 3000 is not Pancake's", () => {
+    expect(decodeCreationLog(pancakeV3, poolCreatedLog({ deployment: pancakeV3, fee: 2500, tickSpacing: 50 })).record)
+      .toMatchObject({ protocol: "pancakeswap", fee: 2500, tickSpacing: 50 });
+    expect(decodeCreationLog(sushiV3, poolCreatedLog({ deployment: sushiV3, fee: 3000, tickSpacing: 60 })).record)
+      .toMatchObject({ protocol: "sushiswap", fee: 3000, tickSpacing: 60 });
+    expect(() => decodeCreationLog(sushiV3, poolCreatedLog({ deployment: sushiV3, fee: 2500, tickSpacing: 50, pool: address(999) })))
+      .toThrow("no 2500 tier");
+    expect(() => decodeCreationLog(pancakeV3, poolCreatedLog({ deployment: pancakeV3, fee: 3000, tickSpacing: 60, pool: address(999) })))
+      .toThrow("no 3000 tier");
   });
 });
 

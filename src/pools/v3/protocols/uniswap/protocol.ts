@@ -15,7 +15,7 @@ import {
   UNISWAP_V3_INITIALIZE_EVENT,
 } from "./abi";
 
-import { decodeUniswapV3PoolCreated, decodeUniswapV3PoolEvent } from "./events";
+import { decodeUniswapV3Burn, decodeUniswapV3Mint, decodeUniswapV3PoolCreated, decodeUniswapV3Swap } from "./events";
 import { UNISWAP_V3_ETH } from "./chains/ethereum";
 import { UNISWAP_V3_ROBINHOOD } from "./chains/robinhood";
 
@@ -105,7 +105,7 @@ export const UNISWAP_V3: V3Protocol = {
     burn: UNISWAP_V3_BURN_EVENT,
   },
   decodePoolCreated: decodeUniswapV3PoolCreated,
-  decodePoolEvent: decodeUniswapV3PoolEvent,
+  poolEventDecoders: { swap: decodeUniswapV3Swap, mint: decodeUniswapV3Mint, burn: decodeUniswapV3Burn },
 
   chains: {
     ETH: [UNISWAP_V3_ETH],

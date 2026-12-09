@@ -1,8 +1,10 @@
 import { describe, expect, it } from "bun:test";
 import { toHex, type Address, type Hash } from "viem";
 import { getSqrtRatioAtTick } from "@/pools/v3/core/tick-math";
-import { burnEvent, swapEvent } from "@/pools/v3/protocols/uniswap/__fixtures__/pool-events";
+import { pancakeSwapEvent } from "@/pools/v3/protocols/pancakeswap/__fixtures__/pool-events";
+import { burnEvent, mintEvent, swapEvent } from "@/pools/v3/protocols/uniswap/__fixtures__/pool-events";
 import type { EventLog } from "@/pools/v3/protocols/protocol";
+import type { RegistryRecord } from "../../discovery/types";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
 import { listCheckpoints } from "../../db/repositories/checkpoints";
@@ -46,13 +48,13 @@ function poolLogsIn(chain: readonly BlockHeader[], range: { fromBlock: bigint; t
 }
 
 /** a 12-block chain and the registry; every registry pool exists on chain, empty at price 1 */
-function setup() {
+function setup(records: readonly RegistryRecord[] = registry) {
   const t = chainHarness(branch(12));
   const db = openTrackerDb(":memory:");
   migrate(db);
-  upsertPools(db, registry);
+  upsertPools(db, records);
   const config = { ...t.config, stateGapThresholdBlocks: 5, checkpointIntervalBlocks: 3 };
-  const held = new Map<Address, FakePool>(registry.map((record) => [record.poolId, emptyPool(record)]));
+  const held = new Map<Address, FakePool>(records.map((record) => [record.poolId, emptyPool(record)]));
   const events: Events = new Map();
   t.onLogs((endpoint, range) => poolLogsIn(t.endpoints[endpoint]!.chain, range, events));
   t.onMulticall((query) => query.contracts.map((call) => answer(held, call)));
@@ -89,6 +91,44 @@ describe("v3 workflow", () => {
     x.setAll(chain);
     expect(await cycle(run)).toMatchObject({ kind: "polled", poll: { kind: "processed", appliedLogs: 1 }, pools: { admitted: 0, resynced: 0, rebanded: 0 } });
     expect(run.workflow.stream!.getState(WETH_USDC.poolId)).toMatchObject({ tick: 25, liquidity: 9n, fee: 500, blockNumber: 13n });
+    expect(x.multicallCalls).toHaveLength(reads);
+  });
+
+  it("follows a Uniswap, a SushiSwap and a PancakeSwap pool from one log query, and replays all three from a checkpoint", async () => {
+    const forks = [
+      v3Pool(WETH, USDC, { fee: 500, tickSpacing: 10 }),
+      v3Pool(WETH, USDC, { fee: 3000, tickSpacing: 60, protocol: "sushiswap" }),
+      v3Pool(WETH, USDC, { fee: 2500, tickSpacing: 50, protocol: "pancakeswap" }),
+    ];
+    const [uniswap, sushi, pancake] = forks.map(({ poolId }) => poolId) as [Address, Address, Address];
+    const x = setup(forks);
+    const run = start(x);
+    expect(await cycle(run)).toMatchObject({ kind: "snapshotted", pools: { admitted: 3, failed: [], uninitialized: [], eligible: 3 } });
+    const reads = x.multicallCalls.length;
+
+    const chain = branch(13);
+    x.events.set(chain[13]!.hash, [
+      { pool: uniswap, event: swapEvent({ sqrtPriceX96: getSqrtRatioAtTick(25), tick: 25, liquidity: 9n }) },
+      // Sushi's pools emit Uniswap's Swap, read by the same decoder
+      { pool: sushi, event: swapEvent({ sqrtPriceX96: getSqrtRatioAtTick(-30), tick: -30, liquidity: 0n }) },
+      { pool: pancake, event: pancakeSwapEvent({ sqrtPriceX96: getSqrtRatioAtTick(40), tick: 40, liquidity: 0n }) },
+      { pool: pancake, event: mintEvent(-50, 50, 500n) },
+    ]);
+    x.setAll(chain);
+    expect(await cycle(run)).toMatchObject({ kind: "polled", poll: { kind: "processed", appliedLogs: 4 }, pools: { admitted: 0, resynced: 0, rebanded: 0 } });
+    const states = (workflow: V3Workflow) => [uniswap, sushi, pancake].map((poolId) => workflow.stream!.getState(poolId));
+    const [afterUniswap, afterSushi, afterPancake] = states(run.workflow);
+    expect(afterUniswap).toMatchObject({ tick: 25, liquidity: 9n, fee: 500, blockNumber: 13n });
+    expect(afterSushi).toMatchObject({ tick: -30, liquidity: 0n, fee: 3000, blockNumber: 13n });
+    expect(afterPancake).toMatchObject({ tick: 40, liquidity: 500n, fee: 2500, blockNumber: 13n });
+    expect(afterPancake!.band!.ticks.get(-50)).toEqual({ liquidityGross: 500n, liquidityNet: 500n });
+    expect([...run.workflow.stream!.statuses().values()]).toEqual(["synced", "synced", "synced"]);
+    expect(x.multicallCalls).toHaveLength(reads);
+
+    const restarted = start(x);
+    expect(await cycle(restarted)).toMatchObject({ kind: "restored", cursor: { number: 12n } });
+    expect(await cycle(restarted)).toMatchObject({ kind: "polled", poll: { kind: "processed", appliedLogs: 4 } });
+    expect(states(restarted.workflow)).toEqual(states(run.workflow));
     expect(x.multicallCalls).toHaveLength(reads);
   });
 

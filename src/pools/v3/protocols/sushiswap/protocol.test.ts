@@ -22,7 +22,7 @@ describe("SushiSwap v3", () => {
 
   it("reads its pools with Uniswap's events and decoders, so one v3 log query serves both", () => {
     expect(SUSHISWAP_V3.events).toBe(UNISWAP_V3.events);
-    expect(SUSHISWAP_V3.decodePoolEvent).toBe(UNISWAP_V3.decodePoolEvent);
+    expect(SUSHISWAP_V3.poolEventDecoders).toBe(UNISWAP_V3.poolEventDecoders);
     expect(SUSHISWAP_V3.decodePoolCreated).toBe(UNISWAP_V3.decodePoolCreated);
   });
 
