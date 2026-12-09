@@ -5,8 +5,8 @@ Three systemd units keep the ETH tracker running and watched, as root, from
 
 - `dex-v3-redis`: Redis on `127.0.0.1:6381` for the `dex:v3:*` contract, with no persistence and
   `noeviction`. 6379 and 6380 belong to other projects; never write to them.
-- `dex-v3-tracker`: `src/main.ts ETH --cex-targets --publish`. A failure, or the time budget about
-  every 23 days, restarts it 30 s later.
+- `dex-v3-tracker`: `src/main.ts ETH --cex-targets --connectors --publish`. A failure, or the time
+  budget about every 23 days, restarts it 30 s later.
 - `dex-v3-watcher`: `src/watcher/main.ts ETH`, which sends Telegram alerts (see "The watcher").
 
 ## Install or update

@@ -27,7 +27,8 @@ import { differences, sameBandRequest } from "./fixtures/conformance";
  * be read directly at the end: it takes its snapshot of every eligible pool, with Binance's listed
  * tokens as targets, and follows the chain's v3 logs until its time is up. Then every tracked pool
  * must equal the pool contract at the stream's cursor block, band tick by band tick, and a walk over
- * the tracked band must return what QuoterV2 returns at that block.
+ * the tracked band must return what the fork's QuoterV2 returns at that block, for the deepest pools
+ * and for each fork's deepest.
  * The registry is built from `PoolCreated`, so it holds pools that were never initialized: they
  * are reported apart from failed reads, and read again only on the steps that save a checkpoint.
  * Gate: TRACKER_LIVE=1; a disposable database copy; about 20 minutes, at most 1,500 requests.
@@ -37,6 +38,20 @@ const live = process.env.TRACKER_LIVE === "1" ? describe : describe.skip;
 const maxRequests = 1_500;
 const followSeconds = 900;
 const quotedPools = 10;
+const quotedPerFork = 2;
+
+/**
+ * The deepest bands overall, then each fork's deepest until it has `quotedPerFork`: Uniswap's pools
+ * hold the most ticks, and every fork must be quoted against its own QuoterV2.
+ */
+function quotedPoolsOf<T>(byDepth: readonly (readonly [PoolId, T])[], protocolOf: (poolId: PoolId) => string): (readonly [PoolId, T])[] {
+  const chosen = byDepth.slice(0, quotedPools);
+  for (const protocol of new Set(byDepth.map(([poolId]) => protocolOf(poolId)))) {
+    const missing = quotedPerFork - chosen.filter(([poolId]) => protocolOf(poolId) === protocol).length;
+    chosen.push(...byDepth.filter((entry) => protocolOf(entry[0]) === protocol && !chosen.includes(entry)).slice(0, Math.max(0, missing)));
+  }
+  return chosen;
+}
 
 /** null when the quoter reverts or the call fails; the report shows it, the comparison skips it */
 async function quote(pool: RpcPool, venue: V3Venue, row: TokenPairPool, zeroForOne: boolean, amountIn: bigint, blockNumber: bigint): Promise<bigint | null> {
@@ -143,11 +158,13 @@ live("v3 conformance — live", () => {
       const bandTicks = requests.reduce((ticks, { poolId }) => ticks + held.states.get(poolId)!.band!.sorted.length, 0);
       const checkpointBytes = [...held.states.values()].reduce((bytes, state) => bytes + encodeV3State(state).length, 0);
 
-      const quotes: { poolId: string; zeroForOne: boolean; amountIn: bigint; bandTicks: number; walk: bigint | string; ticksCrossed?: number; quoted: bigint | null }[] = [];
-      const deepest = requests.map(({ poolId }) => [poolId, held.states.get(poolId)!] as const)
+      const quotes: { poolId: string; protocol: string; zeroForOne: boolean; amountIn: bigint; bandTicks: number; walk: bigint | string; ticksCrossed?: number; quoted: bigint | null }[] = [];
+      const protocolOf = (poolId: PoolId) => rows.get(poolId)!.protocol;
+      const byDepth = requests.map(({ poolId }) => [poolId, held.states.get(poolId)!] as const)
         .filter(([, state]) => state.liquidity > 0n && state.band!.sorted.length >= 2)
-        .sort(([, a], [, b]) => b.band!.sorted.length - a.band!.sorted.length).slice(0, quotedPools);
-      for (const [poolId, state] of deepest) {
+        .sort(([, a], [, b]) => b.band!.sorted.length - a.band!.sorted.length);
+      const quotableForks = [...new Set(byDepth.map(([poolId]) => protocolOf(poolId)))].sort();
+      for (const [poolId, state] of quotedPoolsOf(byDepth, protocolOf)) {
         const row = rows.get(poolId)!;
         const venue = v3VenueBySourceId("ETH", row.sourceAddress as Address);
         if (!venue) continue;
@@ -159,25 +176,28 @@ live("v3 conformance — live", () => {
           const walk = walkExactInput({ sqrtPriceX96: state.sqrtPriceX96, tick: state.tick, liquidity: state.liquidity, fee: state.fee,
             ticks, tickSpacing: row.tickSpacing!, zeroForOne, amountIn });
           const quoted = await quote(pool, venue, row, zeroForOne, amountIn, cursor.number);
-          quotes.push({ poolId, zeroForOne, amountIn, bandTicks: ticks.length, quoted,
+          quotes.push({ poolId, protocol: row.protocol, zeroForOne, amountIn, bandTicks: ticks.length, quoted,
             walk: walk.status === "ok" ? walk.amountOut : walk.status, ticksCrossed: walk.status === "ok" ? walk.initializedTicksCrossed : undefined });
         }
       }
       const compared = quotes.filter((entry) => typeof entry.walk === "bigint" && entry.quoted !== null);
       const wrongQuotes = compared.filter((entry) => entry.walk !== entry.quoted);
+      const comparedByProtocol: Record<string, number> = {};
+      for (const { protocol } of compared) comparedByProtocol[protocol] = (comparedByProtocol[protocol] ?? 0) + 1;
 
       Object.assign(report, {
         finalBlock: cursor.number, blocksFollowed: cursor.number - firstBlock, trackedPools: held.states.size, comparedPools: requests.length,
         withLiquidity, bandTicks, changedByLogs, checkpointBytes, unread: chain.failed.length, mismatches,
         canonicalBefore: hashBefore === cursor.hash, canonicalAfter: hashAfter === cursor.hash,
-        quotes, quotesCompared: compared.length, wrongQuotes: wrongQuotes.length,
+        quotes, quotableForks, quotesCompared: compared.length, comparedByProtocol, wrongQuotes: wrongQuotes.length,
         requests: { follow: followRequests, conformance: budget.sent - followRequests, total: budget.sent, byMethod: budget.byMethod },
         metrics: metrics.snapshot(), endpoints: pool.stats(),
       });
       console.log(`[7d] ${requests.length} pools at block ${cursor.number} (${cursor.number - firstBlock} blocks after the snapshot), ${changedByLogs} changed by logs, ` +
         `${mismatches.length} mismatches, ${chain.failed.length} unread; ${failedAtSnapshot.size} unread at the snapshot, ${stillFailing.length} still at the end, ` +
         `${uninitializedAtSnapshot.length} uninitialized (read ${totals.uninitializedReads} times after the snapshot); ` +
-        `${compared.length} quotes compared, ${wrongQuotes.length} wrong; ${budget.sent} requests (${followRequests} to follow); ${stepErrors.length} failed cycles; ${path}`);
+        `${compared.length} quotes compared ${JSON.stringify(comparedByProtocol)}, ${wrongQuotes.length} wrong; ` +
+        `${budget.sent} requests (${followRequests} to follow); ${stepErrors.length} failed cycles; ${path}`);
 
       expect(hashBefore).toBe(cursor.hash);
       expect(hashAfter).toBe(cursor.hash);
@@ -187,6 +207,8 @@ live("v3 conformance — live", () => {
       // without a log after the snapshot the comparison would only re-check the snapshot itself
       expect(changedByLogs).toBeGreaterThan(0);
       expect(compared.length).toBeGreaterThan(0);
+      // a fork whose quoter answers nothing, or whose walks all leave the band, would otherwise go unseen
+      expect(Object.keys(comparedByProtocol).sort()).toEqual(quotableForks);
     } finally {
       writeFileSync(path, JSON.stringify(report, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
       db.close();

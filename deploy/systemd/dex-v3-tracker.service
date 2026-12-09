@@ -11,7 +11,7 @@ WorkingDirectory=/root/pools-events-blockchain
 Environment=PATH=/root/.bun/bin:/usr/local/bin:/usr/bin:/bin
 # About 23 days: Bun cannot wait longer than 2,147,483 s (`runner/args.ts`). The time-budget stop
 # (exit 2) then restarts it like a failure; every restart is a new epoch for consumers.
-ExecStart=/usr/bin/env bun --no-env-file src/main.ts ETH --cex-targets --publish --max-requests=1000000000 --max-seconds=2000000
+ExecStart=/usr/bin/env bun --no-env-file src/main.ts ETH --cex-targets --connectors --publish --max-requests=1000000000 --max-seconds=2000000
 Restart=on-failure
 RestartSec=30
 # a SIGTERM stop saves the checkpoints and exits 143
