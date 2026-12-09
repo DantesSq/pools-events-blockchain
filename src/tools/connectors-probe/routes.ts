@@ -1,6 +1,7 @@
 import type { Address } from "viem";
+import { otherSide, type FamilyPool } from "@/tracker/whitelist/connector-links";
 import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
-import { otherSide, poolKey, targetOf, type ProbePool } from "./candidates";
+import { poolKey, targetOf } from "./candidates";
 import { rawPrice, twoSidedDepth, type PoolPrice } from "./depth";
 
 export type Prices = ReadonlyMap<string, PoolPrice>;
@@ -10,7 +11,7 @@ export type HubValues = ReadonlyMap<Address, number>;
 export type HubLink = { depthUsd: number; deepestUsd: number; usdPerRaw: number };
 export type Route = { target: Address; connector: Address; targetLinkUsd: number; hubLinkUsd: number; depthUsd: number };
 
-export function hubLinkDepths(hubLinks: readonly ProbePool[], prices: Prices, whitelist: EffectiveWhitelist, values: HubValues): Map<Address, HubLink> {
+export function hubLinkDepths(hubLinks: readonly FamilyPool[], prices: Prices, whitelist: EffectiveWhitelist, values: HubValues): Map<Address, HubLink> {
   const links = new Map<Address, HubLink>();
   for (const pool of hubLinks) {
     const price = prices.get(poolKey(pool));
@@ -32,7 +33,7 @@ export function hubLinkDepths(hubLinks: readonly ProbePool[], prices: Prices, wh
 }
 
 /** Each target's depth toward the hubs through the pools the tracker follows today. */
-export function directDepths(direct: readonly ProbePool[], prices: Prices, whitelist: EffectiveWhitelist, values: HubValues): Map<Address, number> {
+export function directDepths(direct: readonly FamilyPool[], prices: Prices, whitelist: EffectiveWhitelist, values: HubValues): Map<Address, number> {
   const depths = new Map<Address, number>();
   for (const pool of direct) {
     const price = prices.get(poolKey(pool));
@@ -50,7 +51,7 @@ export function directDepths(direct: readonly ProbePool[], prices: Prices, white
  * valued at the candidate's price in its deepest hub pool, and the candidate's hub pools. The
  * shallower side bounds a price a scam pool makes up.
  */
-export function routeDepths(targetLinks: readonly ProbePool[], prices: Prices, whitelist: EffectiveWhitelist, hubLinks: ReadonlyMap<Address, HubLink>): Route[] {
+export function routeDepths(targetLinks: readonly FamilyPool[], prices: Prices, whitelist: EffectiveWhitelist, hubLinks: ReadonlyMap<Address, HubLink>): Route[] {
   const links = new Map<string, { target: Address; connector: Address; usd: number }>();
   for (const pool of targetLinks) {
     const price = prices.get(poolKey(pool));

@@ -36,9 +36,9 @@ export function v3Record(facts: PoolFacts, state: V3TrackedState, band: TickBand
   return { ...base(facts, state.blockNumber), family: "v3", factory: facts.source, ...depth(state, band, tickSpacing), fee: state.fee };
 }
 
-export function v4Record(facts: PoolFacts, state: V4TrackedState, band: TickBand, tickSpacing: number): WireV4Pool {
+export function v4Record(facts: PoolFacts, state: V4TrackedState, band: TickBand, tickSpacing: number, hooks: string): WireV4Pool {
   return {
-    ...base(facts, state.blockNumber), family: "v4", poolManager: facts.source, ...depth(state, band, tickSpacing),
+    ...base(facts, state.blockNumber), family: "v4", poolManager: facts.source, hooks, ...depth(state, band, tickSpacing),
     lpFee: state.lpFee, protocolFee: state.protocolFee,
   };
 }

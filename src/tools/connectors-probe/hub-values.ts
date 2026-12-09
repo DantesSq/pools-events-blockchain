@@ -1,6 +1,7 @@
 import type { Address } from "viem";
+import type { FamilyPool } from "@/tracker/whitelist/connector-links";
 import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
-import { poolKey, type ProbePool } from "./candidates";
+import { poolKey } from "./candidates";
 import { rawPrice, twoSidedDepth } from "./depth";
 import type { Prices } from "./routes";
 
@@ -16,7 +17,7 @@ export function hubValues(
   whitelist: EffectiveWhitelist,
   decimals: ReadonlyMap<Address, number>,
   wrappedNative: Address,
-  nativePools: readonly ProbePool[],
+  nativePools: readonly FamilyPool[],
   prices: Prices,
 ): { values: Map<Address, number>; nativeUsd: number | undefined } {
   const values = new Map<Address, number>();

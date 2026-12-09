@@ -177,19 +177,24 @@ maybe("Redis publisher", () => {
   });
 
   it("publishes v3 and v4 pools with their band, under their own streams", async () => {
-    const [a, b] = [v3Pool(WETH!, USDC!, { fee: 500, tickSpacing: 10 }), v4Pool(WETH!, USDC!)];
-    const p = publisher([a, b]);
+    const hooks = "0x0000000000000000000000000000000000000080";
+    const [a, b, c] = [v3Pool(WETH!, USDC!, { fee: 500, tickSpacing: 10 }), v4Pool(WETH!, USDC!), v4Pool(WETH!, USDC!, { hooks })];
+    const p = publisher([a, b, c]);
     const band = { lower: -120, upper: 120, sorted: [-60, 60], ticks: new Map([
       [-60, { liquidityGross: 1_000n, liquidityNet: 1_000n }], [60, { liquidityGross: 1_000n, liquidityNet: -1_000n }]]) };
     const v3: V3TrackedState = { sqrtPriceX96: 2n ** 96n, tick: 0, fee: 500, liquidity: 1_000n, blockNumber: 9n, band };
     const v4: V4TrackedState = { sqrtPriceX96: 2n ** 96n, tick: 0, protocolFee: 4_096, lpFee: 3_000, liquidity: 1_000n, blockNumber: 9n, band };
     await p.publishV3(createV3Stream({ chain: "ETH", reorgDepth: 4, initial: { cursor: chain[9]!, states: new Map([[a.poolId, v3]]) } }), timed(9));
-    await p.publishV4(createV4Stream({ chain: "ETH", poolManager: MANAGER, reorgDepth: 4, initial: { cursor: chain[9]!, states: new Map([[b.poolId, v4]]) } }), timed(9));
+    await p.publishV4(createV4Stream({ chain: "ETH", poolManager: MANAGER, reorgDepth: 4, initial: { cursor: chain[9]!, states: new Map([[b.poolId, v4], [c.poolId, v4]]) } }), timed(9));
     const depth = { sqrtPriceX96: String(2n ** 96n), tick: 0, liquidity: "1000", band: { lower: -120, upper: 120 }, ticks: [[-60, "1000"], [60, "-1000"]] as [number, string][] };
     expect(await pool<WireV3Pool>("v3", a.poolId)).toMatchObject({ family: "v3", factory: a.sourceAddress, fee: 500, tickSpacing: 10, ...depth });
-    expect(await pool<WireV4Pool>(`v4:${MANAGER}`, b.poolId)).toMatchObject({ family: "v4", poolManager: MANAGER, lpFee: 3_000, protocolFee: 4_096, tickSpacing: 60, ...depth });
+    expect(await pool<WireV4Pool>(`v4:${MANAGER}`, b.poolId)).toMatchObject({
+      family: "v4", poolManager: MANAGER, hooks: "0x0000000000000000000000000000000000000000", lpFee: 3_000, protocolFee: 4_096, tickSpacing: 60, ...depth,
+    });
+    // the pool key's hooks, which the consumer needs to swap
+    expect(await pool<WireV4Pool>(`v4:${MANAGER}`, c.poolId)).toMatchObject({ family: "v4", hooks });
     expect(await head("v3")).toMatchObject({ stream: "v3", pools: 1 });
-    expect(await head(`v4:${MANAGER}`)).toMatchObject({ stream: `v4:${MANAGER}`, pools: 1 });
+    expect(await head(`v4:${MANAGER}`)).toMatchObject({ stream: `v4:${MANAGER}`, pools: 2 });
     expect((await redis.changes("ETH")).map((change) => change.kind === "step" ? [change.seq, change.stream] : change.kind)).toEqual(["reset", [1, "v3"], [2, `v4:${MANAGER}`]]);
   });
 

@@ -163,7 +163,9 @@ bun --no-env-file src/main.ts ETH --discovery-only --once --max-requests=120 --m
 bun --no-env-file src/main.ts ETH --binance-targets --max-requests=2000 --max-seconds=900
 bun --no-env-file src/main.ts ETH --cex-targets --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/main.ts ETH --cex-targets --publish --max-requests=6000 --max-seconds=3600
+bun --no-env-file src/main.ts ETH --cex-targets --connectors --publish --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/tools/cex-tokens-probe.ts ETH
+bun --no-env-file src/tools/connectors-probe/main.ts ETH --db=<copy of the database> --save=<prices file>
 bun --no-env-file src/tools/census.ts ETH v4 --max-requests=1800 --max-seconds=900
 bun --no-env-file src/tools/discover.ts ETH v3 uniswap --max-requests=5000 --max-seconds=3600
 bun --no-env-file src/tools/discover.ts ETH v2 uniswap --source=logs --max-requests=300 --max-seconds=600
@@ -188,11 +190,21 @@ gives. It adds live calls outside the request budget: a GET of Binance's public 
 then hourly. If that list cannot be read, the runner logs a warning and goes on with the tokens it
 has. Without the flag the source is not enabled, and rows it stored on an earlier run are ignored.
 
+`--connectors` adds, as connectors, every token neither listed nor denied that has a pool the
+tracking rule would admit with a target and one with a hub (D59), so its routes' pools are tracked;
+a connector never makes another, and nothing about depth or trust is judged. They are worked out
+from the registry alone, with no request: after the other lists before the first step, then every
+10 minutes. Each refresh holds the runner for about a second on ETH (1.1 s on the laptop,
+2026-12-09: 2,539 connectors, 60,497 pools tracked with them against 42,156 without). A connector
+whose target leaves goes after both grace periods, up to 48 hours. The connectors probe
+(`tools/connectors-probe/`, D58) measures how deep their routes are at one block; it reads untracked
+pools live, paced, and saves as it goes.
+
 The full mode tracks v2, v4 and v3 (D44). `--no-v4` and `--no-v3` leave a family out; a family the
 chain registers no deployment of is left out with one log line (`no v4 deployment is registered,
 not tracked`), so the same command runs on every chain.
 
-v4: one stream per PoolManager of the chain, stepped after v2 on the same head update. It holds every registry pool without a hooks contract whose both tokens are whitelisted,
+v4: one stream per PoolManager of the chain, stepped after v2 on the same head update. It holds every registry pool whose both tokens are whitelisted, whose fee is under 50% (D60, as in v3), and whose hooks, if any, never touch the swap or only run beside it (class 0 or 1, D61; the record carries `hooks`, since such a hook may still refuse a swap),
 each with a tick band around its price. It saves checkpoints on v2's schedule, so a start restores
 the newest canonical one and replays the logs after it; with none, it reads a snapshot of those
 pools at head. A gap of up to 3,000 blocks (`V4_REPLAY_LIMIT_BLOCKS`, about 10 hours) is replayed,

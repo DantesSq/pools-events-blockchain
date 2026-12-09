@@ -63,7 +63,7 @@ live("v3 conformance — live", () => {
     const path = join(root, "data", `7d-v3-conformance.ETH.${new Date().toISOString().replaceAll(":", "-")}.json`);
     const report: Record<string, unknown> = { temporaryDatabases: true, maxRequests, followSeconds };
     try {
-      const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: true });
+      const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: true, connectors: false });
       manager.stop();
       const whitelist = manager.effective();
       const rows = new Map(listPoolsByTokens(db, { chain: "ETH", family: "v3" }, whitelist.tokens.keys()).map((row) => [row.poolId, row]));

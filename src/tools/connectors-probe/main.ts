@@ -7,8 +7,9 @@ import { listTokens } from "@/tracker/db/repositories/tokens";
 import type { BlockRef } from "@/tracker/discovery/types";
 import type { RpcPool } from "@/tracker/providers/pool";
 import { createRunnerRuntime } from "@/tracker/runner/runtime";
+import { otherSide, withConnectors, type FamilyPool } from "@/tracker/whitelist/connector-links";
 import { countSelectedPools, storedWhitelist } from "../cex-tokens-probe";
-import { findCandidates, nativeStablePools, otherSide, poolKey, targetOf, withConnectors, wrappedNative, type ProbePool } from "./candidates";
+import { findCandidates, nativeStablePools, poolKey, targetOf, wrappedNative } from "./candidates";
 import { checkpointPrices, sharedCheckpointBlock } from "./checkpoint";
 import type { PoolPrice } from "./depth";
 import { applyGate } from "./gates";
@@ -102,7 +103,7 @@ async function main(args: string[]): Promise<number> {
  * back, 70,000 pools got the laptop rate-limited by every state endpoint and banned for a while by
  * mevblocker (2026-12-09). Each chunk is saved as it lands, so a stop loses nothing read.
  */
-async function readPaced(runtime: ReturnType<typeof createRunnerRuntime>, config: ChainConfig, pools: readonly ProbePool[], at: Readonly<BlockRef>, saved: Saved, save: string | undefined) {
+async function readPaced(runtime: ReturnType<typeof createRunnerRuntime>, config: ChainConfig, pools: readonly FamilyPool[], at: Readonly<BlockRef>, saved: Saved, save: string | undefined) {
   const missing = pools.filter((pool) => !saved.has(poolKey(pool)));
   for (let from = 0; from < missing.length; from += CHUNK_POOLS) {
     if (from > 0) await runtime.wait(CHUNK_PAUSE_MS);

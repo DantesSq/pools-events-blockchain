@@ -6,7 +6,9 @@ import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
 import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
+import { upsertPools } from "../../db/repositories/pools";
 import { listWhitelistRows } from "../../db/repositories/whitelist";
+import type { RegistryRecord } from "../../discovery/types";
 import type { WhitelistManager } from "../../whitelist/manager";
 import { startWhitelist } from "../whitelist";
 
@@ -17,11 +19,18 @@ const BINANCE_ON_ETH: Address[] = ["0xfab99fcf605fd8f4593edb70a43ba56542777777",
 // the recorded cex rows' tokens on ETH; ACX is in the manual list too
 const ACX: Address = "0x44108f0223a3c3028f5fe7aec7f9bb2e66bef82f";
 const REKT: Address = "0x4f8b986ecffe7bed5dbeb2b49310fb00ca85a539";
+const CONNECTOR: Address = "0x1111111111111111111111111111111111111111";
 
 function database() {
   const db = openTrackerDb(":memory:");
   migrate(db);
   return db;
+}
+
+function v2Pair(a: Address, b: Address, n: number): RegistryRecord {
+  const [token0, token1] = a < b ? [a, b] : [b, a];
+  return { chain: "ETH", family: "v2", protocol: "uniswap", sourceAddress: "0xfafafafafafafafafafafafafafafafafafafafa", poolId: `0x${n.toString(16).padStart(40, "0")}`,
+    token0, token1, fee: null, tickSpacing: null, hooks: null, hookFlags: null, isDynamicFee: null, hookClass: null, createdBlock: 1n, source: "logs" };
 }
 
 function listedBy(manager: WhitelistManager, source: string): Address[] {
@@ -39,11 +48,11 @@ describe("runner whitelist", () => {
   });
 
   /** the real manual list of ETH, and Binance answered from the recorded fixture */
-  async function start(options: { cexTargets?: boolean; binanceTargets?: boolean } = {}, db = database()) {
+  async function start(options: { cexTargets?: boolean; binanceTargets?: boolean; connectors?: boolean } = {}, db = database()) {
     spyOn(console, "info").mockImplementation(() => {});
     const warned = spyOn(console, "warn").mockImplementation(() => {});
     const fetched = spyOn(globalThis, "fetch").mockImplementation((async () => Response.json(fixture.response)) as unknown as typeof fetch);
-    const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: false, ...options });
+    const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: false, connectors: false, ...options });
     manager.stop();
     return { db, manager, fetched, warned };
   }
@@ -101,6 +110,16 @@ describe("runner whitelist", () => {
       expect(listedBy(t.manager, "cex")).toEqual([ACX, REKT]);
       expect(t.warned.mock.calls.map(([line]) => line)).toContain(`[whitelist] cex: the first read was ${status}, starting with the 2 tokens stored before`);
     }
+  });
+
+  it("with connectors, works them out from the lists applied before them, before the first step", async () => {
+    const db = database();
+    upsertPools(db, [v2Pair(ACX, CONNECTOR, 1), v2Pair(CONNECTOR, WETH, 2)]);
+    const without = await start({}, db);
+    expect(without.manager.effective().tokens.has(CONNECTOR)).toBe(false);
+    mock.restore();
+    const t = await start({ connectors: true }, db);
+    expect(t.manager.effective().tokens.get(CONNECTOR)).toMatchObject({ role: "connector", sources: ["auto-connector"] });
   });
 
   it("refuses to start when cex cannot be read or answers none and no CEX token is stored", async () => {

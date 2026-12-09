@@ -21,7 +21,8 @@ import { emptyPool, MANAGER, v4Pool } from "./fixtures/registry";
 import { deployment, Q96, success, type FakePool } from "./fixtures/state-view";
 
 const OTHER_MANAGER = toHex(0xabcd5555, { size: 20 });
-const HOOKS = toHex(0xbeef0080, { size: 20 });
+// the low 14 bits are the hooks' permissions: before add liquidity; before swap; before swap with a returned delta
+const [HOOKS_CLASS_0, HOOKS_CLASS_1, HOOKS_CLASS_3] = [0xbeef0800, 0xbeef0080, 0xbeef0088].map((n) => toHex(n, { size: 20 }));
 const hub = (n: number): Address => toHex(0xc0 + n, { size: 20 });
 const [WETH, USDC, USDT, UNLISTED, DENIED] = [hub(1), hub(2), hub(3), hub(4), hub(5)];
 /** every token of the recorded Binance coin list that has an ETH contract */
@@ -40,13 +41,18 @@ const TARGET_PAIR = v4Pool(TARGETS[0]!, TARGETS[1]!);
 const FEE_UNDER_HALF = v4Pool(TARGETS[0]!, USDC, { fee: 499_999, tickSpacing: 200 });
 const FEE_HALF = v4Pool(TARGETS[0]!, USDC, { fee: 500_000, tickSpacing: 200 });
 const FEE_98_PERCENT = v4Pool(TARGETS[0]!, USDC, { fee: 980_000, tickSpacing: 200 });
+const HOOKED_CLASS_0 = v4Pool(NATIVE_CURRENCY, TARGETS[0]!, { hooks: HOOKS_CLASS_0 });
+const HOOKED_CLASS_1 = v4Pool(NATIVE_CURRENCY, TARGETS[0]!, { hooks: HOOKS_CLASS_1 });
+const HOOKED_CLASS_3 = v4Pool(NATIVE_CURRENCY, TARGETS[0]!, { hooks: HOOKS_CLASS_3 });
 const hubPools = [ETH_USDC, USDC_USDT, WETH_USDT];
-const tracked = [...perTarget, ...hubPools, TARGET_PAIR, FEE_UNDER_HALF];
+const tracked = [...perTarget, ...hubPools, TARGET_PAIR, FEE_UNDER_HALF, HOOKED_CLASS_0, HOOKED_CLASS_1];
 const leftOut = [
   FEE_HALF,
   FEE_98_PERCENT,
   v4Pool(NATIVE_CURRENCY, WETH, { fee: 100, tickSpacing: 1 }),
-  v4Pool(NATIVE_CURRENCY, TARGETS[0]!, { hooks: HOOKS }),
+  HOOKED_CLASS_3,
+  // a dynamic fee (class 2): the flag is above the fee cap
+  v4Pool(NATIVE_CURRENCY, TARGETS[0]!, { hooks: HOOKS_CLASS_1, fee: 0x800000 }),
   v4Pool(UNLISTED, USDC),
   v4Pool(DENIED, USDC),
   // the same key, so the same pool id, under another PoolManager
@@ -116,7 +122,7 @@ function update(x: Awaited<ReturnType<typeof running>>) {
 }
 
 describe("v4 tracking rule", () => {
-  it("selects every pool of the PoolManager without hooks between whitelisted tokens with a fee under 50%", async () => {
+  it("selects every pool of the PoolManager between whitelisted tokens with a fee under 50%, whose hooks leave the swap to the pool", async () => {
     const { db, manager } = await setup();
     const whitelist = manager.effective();
     const eligible = selectV4Eligible(listPoolsByTokens(db, { chain: "ETH", family: "v4" }, whitelist.tokens.keys()), whitelist, MANAGER);
@@ -124,6 +130,15 @@ describe("v4 tracking rule", () => {
     expect(eligible.get(FEE_UNDER_HALF.poolId)).toMatchObject({ poolId: FEE_UNDER_HALF.poolId, tickSpacing: 200 });
     expect(eligible.has(FEE_HALF.poolId)).toBe(false);
     expect(eligible.has(FEE_98_PERCENT.poolId)).toBe(false);
+  });
+
+  it("takes hooks that never touch the swap or only run beside it, and leaves out those that rewrite its amounts", async () => {
+    const { db, manager } = await setup();
+    const whitelist = manager.effective();
+    const eligible = selectV4Eligible(listPoolsByTokens(db, { chain: "ETH", family: "v4" }, whitelist.tokens.keys()), whitelist, MANAGER);
+    expect(eligible.has(HOOKED_CLASS_0.poolId)).toBe(true);
+    expect(eligible.has(HOOKED_CLASS_1.poolId)).toBe(true);
+    expect(eligible.has(HOOKED_CLASS_3.poolId)).toBe(false);
   });
 
   it("reads each registry pool with its fee", async () => {

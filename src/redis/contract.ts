@@ -91,6 +91,11 @@ export type WireV3Pool = WirePoolBase & WireTicks & {
 export type WireV4Pool = WirePoolBase & WireTicks & {
   family: "v4";
   poolManager: string;
+  /**
+   * lowercase, part of the pool key; the zero address when there are none. Tracked hooks leave the
+   * swap math to the pool, but run code beside it, so a swap through them may still be refused.
+   */
+  hooks: string;
   /** hundredths of a bip */
   lpFee: number;
   /** raw: bits 0-11 for token0 in, bits 12-23 for token1 in */
@@ -132,7 +137,7 @@ export function parsePool(json: string | null): WirePool | null {
   if (!isDecimal(value.sqrtPriceX96) || !isDecimal(value.liquidity) || typeof value.tick !== "number" || typeof value.tickSpacing !== "number") return null;
   if (!Array.isArray(value.ticks) || typeof value.band?.lower !== "number" || typeof value.band?.upper !== "number") return null;
   if (value.family === "v3") return typeof value.fee === "number" ? (value as WireV3Pool) : null;
-  return typeof value.lpFee === "number" && typeof value.protocolFee === "number" ? (value as WireV4Pool) : null;
+  return typeof value.lpFee === "number" && typeof value.protocolFee === "number" && typeof value.hooks === "string" ? (value as WireV4Pool) : null;
 }
 
 export function parseEpoch(json: string | null): WireEpoch | null {

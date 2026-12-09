@@ -1,4 +1,5 @@
-import { zeroAddress, type Address } from "viem";
+import type { Address } from "viem";
+import { classifyHooks, hookFlags, isDynamicFee } from "@/pools/v4/core/hooks";
 import type { TokenPairPool } from "../../db/repositories/pools";
 import type { PoolId } from "../../state/undo-journal";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
@@ -7,10 +8,10 @@ import { underFeeCap } from "../../clmm/fee-cap";
 import type { V4SnapshotRequest } from "../snapshot";
 
 /**
- * The v4 tracking rule: a pool of this PoolManager with no hooks contract whose both tokens are
- * whitelisted, the native currency included, and whose fee is under 50% (D60). Nothing about
- * depth: an empty pool is tracked like any other. Each pool comes with its tick spacing and band,
- * ready to be read.
+ * The v4 tracking rule: a pool of this PoolManager whose hooks, if any, leave its swaps to the
+ * pool's own math (D61), whose both tokens are whitelisted, the native currency included, and whose
+ * fee is under 50% (D60). Nothing about depth: an empty pool is tracked like any other. Each pool
+ * comes with its tick spacing and band, ready to be read.
  */
 export function selectV4Eligible(
   pools: Iterable<TokenPairPool>,
@@ -23,22 +24,21 @@ export function selectV4Eligible(
     const token1 = whitelist.tokens.get(pool.token1);
 
     if (!token0 || !token1 || pool.sourceAddress !== poolManager || pool.tickSpacing === null) continue;
-
-    if (!isHookEligible(pool.hooks)) continue
-    // a hookless pool's fee is its key's, fixed for life
+    // the dynamic-fee flag is above the cap, so a fee that passes is the pool key's, fixed for life
     if (pool.fee === null || !underFeeCap(pool.fee)) continue;
+    if (pool.hooks === null || !swapIsThePools(pool.hooks, pool.fee)) continue;
     // wrapping is always 1:1, so a pool between the native currency and its wrapped token prices nothing
     if (token0.aliasOf === token1.address || token1.aliasOf === token0.address) continue;
-    
+
     eligible.set(pool.poolId, { poolId: pool.poolId, tickSpacing: pool.tickSpacing, band: bandWidth(token0, token1) });
   }
   return eligible;
 }
 
-
-function isHookEligible(hooks: Address | null): boolean {
-  // For now - no hooks only
-  if (hooks === zeroAddress) return true
-
-  return false
+/**
+ * D61: hooks that never touch the swap (class 0) or only run beside it (class 1). A class 1 hook may
+ * still refuse a sender or move liquidity just before the swap; the consumer sees `hooks` and judges.
+ */
+function swapIsThePools(hooks: Address, fee: number): boolean {
+  return classifyHooks(hookFlags(hooks), isDynamicFee(fee)) <= 1;
 }

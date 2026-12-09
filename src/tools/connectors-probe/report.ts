@@ -1,6 +1,7 @@
 import type { Address } from "viem";
 import type { PoolCounts } from "../cex-tokens-probe";
-import type { Candidates, Family } from "./candidates";
+import type { Family } from "@/tracker/whitelist/connector-links";
+import type { Candidates } from "./candidates";
 import type { Gate, GateOutcome } from "./gates";
 import type { HubLink, Route } from "./routes";
 

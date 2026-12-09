@@ -6,7 +6,8 @@ import { stateFamilies } from "@/tracker/runner/state-families";
 import { readV2Reserves } from "@/tracker/v2/snapshot";
 import { readV3Snapshot } from "@/tracker/v3/snapshot";
 import { readV4Snapshot } from "@/tracker/v4/snapshot";
-import { poolKey, type ProbePool } from "./candidates";
+import type { FamilyPool } from "@/tracker/whitelist/connector-links";
+import { poolKey } from "./candidates";
 import { clmmPrice, TWO_PERCENT_TICKS, v2Price, type PoolPrice } from "./depth";
 
 const BAND = { below: -TWO_PERCENT_TICKS, above: TWO_PERCENT_TICKS };
@@ -16,7 +17,7 @@ const BAND = { below: -TWO_PERCENT_TICKS, above: TWO_PERCENT_TICKS };
  * the tracker's snapshot reads them. A pool whose read failed, or that has no price, is left out and
  * counted in `unread`.
  */
-export async function readPrices(pool: RpcPool, config: ChainConfig, pools: readonly ProbePool[], at: Readonly<BlockRef>): Promise<{ prices: Map<string, PoolPrice>; unread: number }> {
+export async function readPrices(pool: RpcPool, config: ChainConfig, pools: readonly FamilyPool[], at: Readonly<BlockRef>): Promise<{ prices: Map<string, PoolPrice>; unread: number }> {
   const prices = new Map<string, PoolPrice>();
   const v2 = pools.filter(({ family }) => family === "v2");
   if (v2.length > 0) {

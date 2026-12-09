@@ -8,7 +8,7 @@ const base = { v: 1, chain: "ETH", stream: "v2", id: "0xaa", protocol: "uniswap"
 const v2 = { ...base, family: "v2", factory: "0xfa", reserve0: "1", reserve1: "2", feeBps: 30 };
 const ticks = { sqrtPriceX96: "1", tick: -5, liquidity: "0", tickSpacing: 60, band: { lower: -120, upper: 120 }, ticks: [[-60, "-7"]] };
 const v3 = { ...base, ...ticks, stream: "v3", family: "v3", factory: "0xfa", fee: 3000 };
-const v4 = { ...base, ...ticks, stream: "v4:0xma", family: "v4", poolManager: "0xma", lpFee: 3000, protocolFee: 0 };
+const v4 = { ...base, ...ticks, stream: "v4:0xma", family: "v4", poolManager: "0xma", hooks: "0x0000000000000000000000000000000000000000", lpFee: 3000, protocolFee: 0 };
 
 describe("dex:v3 contract", () => {
   it("imports nothing, so a consumer can copy it", () => {
@@ -31,7 +31,7 @@ describe("dex:v3 contract", () => {
     const refused: unknown[] = [
       null, "x", [], { ...v2, v: 2 }, { ...v2, reserve0: 1 }, { ...v2, reserve0: "-1" }, { ...v2, reserve0: "0x1" }, { ...v2, feeBps: undefined },
       { ...v2, token0: { address: "0x01" } }, { ...v2, family: "v5" }, { ...v3, fee: undefined }, { ...v3, band: undefined }, { ...v3, ticks: undefined },
-      { ...v4, protocolFee: undefined }, { ...v4, sqrtPriceX96: undefined },
+      { ...v4, protocolFee: undefined }, { ...v4, sqrtPriceX96: undefined }, { ...v4, hooks: undefined },
     ];
     for (const value of refused) expect(parsePool(JSON.stringify(value))).toBeNull();
     expect(parsePool(null)).toBeNull();

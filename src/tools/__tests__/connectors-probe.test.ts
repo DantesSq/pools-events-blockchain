@@ -14,8 +14,9 @@ import { stateFamilies, stateStreamScopes } from "@/tracker/runner/state-familie
 import { v2StreamScope } from "@/tracker/v2/state";
 import { v3Pool } from "@/tracker/v3/__tests__/fixtures/registry";
 import { v4Pool } from "@/tracker/v4/__tests__/fixtures/registry";
+import type { FamilyPool } from "@/tracker/whitelist/connector-links";
 import type { EffectiveToken, EffectiveWhitelist } from "@/tracker/whitelist/manager";
-import { findCandidates, nativeStablePools, poolKey, type ProbePool } from "../connectors-probe/candidates";
+import { findCandidates, nativeStablePools, poolKey } from "../connectors-probe/candidates";
 import { checkpointPrices, sharedCheckpointBlock } from "../connectors-probe/checkpoint";
 import { twoSidedDepth, v2Price, type PoolPrice } from "../connectors-probe/depth";
 import { applyGate } from "../connectors-probe/gates";
@@ -28,7 +29,8 @@ const WETH = ETHEREUM.wrappedNative.address.toLowerCase() as Address;
 const USDC = address("01");
 const [T, T2, X, Y, Z, W, D] = [address("aa"), address("ab"), address("bb"), address("cc"), address("dd"), address("ee"), address("ef")];
 const MANAGER = stateFamilies("ETH", { v4: true, v3: true }).v4[0]!.poolManager.toLowerCase() as Address;
-const HOOKS = "0x0000000000000000000000000000000000000fc0" as Address;
+/** before swap with a returned delta, among others: the hooks rewrite the swap's amounts */
+const HOOKS = "0x0000000000000000000000000000000000000fc8" as Address;
 const E18 = 10n ** 18n;
 /** what comes out of one side as a price moves 2% through constant liquidity, as a share of that side's virtual reserve */
 const MOVE = 1 - 1 / 1.00995;
@@ -51,7 +53,7 @@ function v2Pair(a: Address, b: Address, n: number): RegistryRecord {
     token0, token1, fee: null, tickSpacing: null, hooks: null, hookFlags: null, isDynamicFee: null, hookClass: null, createdBlock: 1n, source: "logs" };
 }
 
-const ids = (pools: readonly ProbePool[]) => pools.map(({ family, token0, token1 }) => `${family} ${token0.slice(0, 4)}/${token1.slice(0, 4)}`).sort();
+const ids = (pools: readonly FamilyPool[]) => pools.map(({ family, token0, token1 }) => `${family} ${token0.slice(0, 4)}/${token1.slice(0, 4)}`).sort();
 
 describe("the connectors probe's depth", () => {
   it("is 0.985% of a v2 reserve, on either side", () => {
@@ -93,7 +95,7 @@ describe("the connectors probe's candidates", () => {
     v2Pair(T, D, 3), v2Pair(D, WETH, 4),
     v2Pair(T, WETH, 5),
     v4Pool(T, Z, { manager: MANAGER }), v4Pool(Z, NATIVE_CURRENCY, { manager: MANAGER }),
-    // a hooked pool is not tracked, so it links nothing
+    // a pool whose hooks rewrite amounts is not tracked, so it links nothing
     v4Pool(T, W, { manager: MANAGER, hooks: HOOKS }), v4Pool(W, WETH, { manager: MANAGER }),
     v2Pair(T, T2, 6),
     v3Pool(WETH, USDC),
@@ -116,10 +118,10 @@ describe("the connectors probe's candidates", () => {
 });
 
 /** a v2 pool between two tokens, with its price */
-function pair(a: Address, amountA: bigint, b: Address, amountB: bigint): { pool: ProbePool; price: PoolPrice } {
+function pair(a: Address, amountA: bigint, b: Address, amountB: bigint): { pool: FamilyPool; price: PoolPrice } {
   const [token0, token1, reserve0, reserve1] = a < b ? [a, b, amountA, amountB] : [b, a, amountB, amountA];
   const poolId = `0x${token0.slice(2, 22)}${token1.slice(2, 22)}` as Address;
-  const pool: ProbePool = { family: "v2", poolId, sourceAddress: address("fa"), protocol: "uniswap", token0, token1, tickSpacing: null, hooks: null, fee: null };
+  const pool: FamilyPool = { family: "v2", poolId, sourceAddress: address("fa"), protocol: "uniswap", token0, token1, tickSpacing: null, hooks: null, fee: null };
   return { pool, price: v2Price(reserve0, reserve1)! };
 }
 
@@ -160,7 +162,7 @@ describe("the connectors probe's checkpoint", () => {
   migrate(db);
   const older: BlockRef = { number: 10n, hash: `0x${"0a".repeat(32)}` };
   const tWeth = pair(T, 10n * E18, WETH, 2n * E18);
-  const inconsistent: ProbePool = { ...tWeth.pool, family: "v4", poolId: `0x${"77".repeat(32)}`, sourceAddress: MANAGER, fee: 3_000, tickSpacing: 60 };
+  const inconsistent: FamilyPool = { ...tWeth.pool, family: "v4", poolId: `0x${"77".repeat(32)}`, sourceAddress: MANAGER, fee: 3_000, tickSpacing: 60 };
   const absent = pair(T2, E18, WETH, E18).pool;
   for (const scope of stateStreamScopes("ETH")) {
     const states = new Map<RegistryRecord["poolId"], string>();

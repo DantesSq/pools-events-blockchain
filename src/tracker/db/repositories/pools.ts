@@ -234,7 +234,12 @@ export function listPoolsByTokens(
     .map(toTokenPairPool);
 }
 
-/** Pools of one family with EITHER token in `tokens`: who a token's pools reach, for `tools/connectors-probe`. */
+/**
+ * Pools of one family with EITHER token in `tokens`: who a token's pools reach, for the connectors.
+ * Each side through its own token index, named: left to itself SQLite takes `pools_source_block`
+ * and scans the whole family, about a second for ETH's 540,000 v2 pairs (2026-12-09). A pool with
+ * both tokens in the set comes from the first side only.
+ */
 export function listPoolsTouching(
   db: TrackerDb,
   scope: Pick<PoolScope, "chain" | "family">,
@@ -242,11 +247,14 @@ export function listPoolsTouching(
 ): TokenPairPool[] {
   const list = JSON.stringify([...new Set([...tokens].map((token) => token.toLowerCase()))]);
   return db
-    .query<TokenPairRow, [string, string, string, string]>(
-      `SELECT ${TOKEN_PAIR_COLUMNS} FROM pools WHERE chain = ? AND family = ? ` +
-        "AND (token0 IN (SELECT value FROM json_each(?)) OR token1 IN (SELECT value FROM json_each(?))) ORDER BY pool_id"
+    .query<TokenPairRow, [string, string, string, string, string, string, string]>(
+      `SELECT ${TOKEN_PAIR_COLUMNS} FROM pools INDEXED BY pools_token0 ` +
+        "WHERE chain = ? AND token0 IN (SELECT value FROM json_each(?)) AND family = ? " +
+        `UNION ALL SELECT ${TOKEN_PAIR_COLUMNS} FROM pools INDEXED BY pools_token1 ` +
+        "WHERE chain = ? AND token1 IN (SELECT value FROM json_each(?)) AND family = ? AND token0 NOT IN (SELECT value FROM json_each(?)) " +
+        "ORDER BY pool_id"
     )
-    .all(scope.chain, scope.family, list, list)
+    .all(scope.chain, list, scope.family, scope.chain, list, scope.family, list)
     .map(toTokenPairPool);
 }
 

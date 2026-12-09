@@ -260,7 +260,7 @@ function encodeV3(facts: PoolFacts, state: V3TrackedState, pool: TokenPairPool):
 }
 
 function encodeV4(facts: PoolFacts, state: V4TrackedState, pool: TokenPairPool): WirePool | undefined {
-  return state.band && pool.tickSpacing !== null ? v4Record(facts, state, state.band, pool.tickSpacing) : undefined;
+  return state.band && pool.tickSpacing !== null && pool.hooks !== null ? v4Record(facts, state, state.band, pool.tickSpacing, pool.hooks) : undefined;
 }
 
 function messageOf(error: unknown): string {
