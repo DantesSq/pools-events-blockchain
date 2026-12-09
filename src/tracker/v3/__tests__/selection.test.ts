@@ -27,9 +27,13 @@ const WETH_USDC = v3Pool(WETH, USDC, { fee: 500, tickSpacing: 10 });
 const USDC_USDT = v3Pool(USDC, USDT, { fee: 100, tickSpacing: 1 });
 const TARGET_WETH = v3Pool(TARGET, WETH);
 const TARGET_USDC = v3Pool(TARGET, USDC, { fee: 10_000, tickSpacing: 200 });
+// tiers no Uniswap factory enables, as a fork's could be
+const FEE_UNDER_HALF = v3Pool(TARGET, USDT, { fee: 499_999, tickSpacing: 200 });
+const FEE_HALF = v3Pool(TARGET, USDT, { fee: 500_000, tickSpacing: 200 });
 const hubPools = [WETH_USDC, USDC_USDT];
-const tracked = [...hubPools, TARGET_WETH, TARGET_USDC];
+const tracked = [...hubPools, TARGET_WETH, TARGET_USDC, FEE_UNDER_HALF];
 const leftOut = [
+  FEE_HALF,
   v3Pool(UNLISTED, USDC),
   v3Pool(DENIED, USDC),
   // a factory no v3 protocol registers
@@ -98,6 +102,12 @@ describe("v3 tracking rule", () => {
     expect(eligible.get(TARGET_USDC.poolId)).toMatchObject({ poolId: TARGET_USDC.poolId, tickSpacing: 200, fee: 10_000 });
   });
 
+  it("leaves out a pool with a fee of 50% or more", async () => {
+    const eligible = eligibleOf(await setup());
+    expect(eligible.get(FEE_UNDER_HALF.poolId)).toMatchObject({ fee: 499_999 });
+    expect(eligible.has(FEE_HALF.poolId)).toBe(false);
+  });
+
   it("gives each pool the band of its pair", async () => {
     const eligible = eligibleOf(await setup());
     // WETH is token0 and the base: its price in USDC may fall 30% and rise 60%
@@ -141,7 +151,7 @@ describe("updating the tracked pools of a running v3 stream", () => {
     const x = await running();
     await update(x);
     x.sources.targets.enabled = false;
-    expect(await update(x)).toEqual({ admitted: 0, resynced: 0, rebanded: 0, evicted: 2, failed: [], uninitialized: [], eligible: hubPools.length });
+    expect(await update(x)).toEqual({ admitted: 0, resynced: 0, rebanded: 0, evicted: tracked.length - hubPools.length, failed: [], uninitialized: [], eligible: hubPools.length });
     expect([...x.stream.statuses().keys()].sort()).toEqual(ids(hubPools));
     const before = x.t.multicallCalls.length;
     expect(await update(x)).toEqual({ admitted: 0, resynced: 0, rebanded: 0, evicted: 0, failed: [], uninitialized: [], eligible: hubPools.length });

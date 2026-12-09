@@ -37,10 +37,14 @@ const ETH_USDC = v4Pool(NATIVE_CURRENCY, USDC, { fee: 500, tickSpacing: 10 });
 const USDC_USDT = v4Pool(USDC, USDT, { fee: 100, tickSpacing: 1 });
 const WETH_USDT = v4Pool(WETH, USDT);
 const TARGET_PAIR = v4Pool(TARGETS[0]!, TARGETS[1]!);
+const FEE_UNDER_HALF = v4Pool(TARGETS[0]!, USDC, { fee: 499_999, tickSpacing: 200 });
+const FEE_HALF = v4Pool(TARGETS[0]!, USDC, { fee: 500_000, tickSpacing: 200 });
 const FEE_98_PERCENT = v4Pool(TARGETS[0]!, USDC, { fee: 980_000, tickSpacing: 200 });
 const hubPools = [ETH_USDC, USDC_USDT, WETH_USDT];
-const tracked = [...perTarget, ...hubPools, TARGET_PAIR, FEE_98_PERCENT];
+const tracked = [...perTarget, ...hubPools, TARGET_PAIR, FEE_UNDER_HALF];
 const leftOut = [
+  FEE_HALF,
+  FEE_98_PERCENT,
   v4Pool(NATIVE_CURRENCY, WETH, { fee: 100, tickSpacing: 1 }),
   v4Pool(NATIVE_CURRENCY, TARGETS[0]!, { hooks: HOOKS }),
   v4Pool(UNLISTED, USDC),
@@ -112,12 +116,14 @@ function update(x: Awaited<ReturnType<typeof running>>) {
 }
 
 describe("v4 tracking rule", () => {
-  it("selects every pool of the PoolManager without hooks between whitelisted tokens, whatever its fee", async () => {
+  it("selects every pool of the PoolManager without hooks between whitelisted tokens with a fee under 50%", async () => {
     const { db, manager } = await setup();
     const whitelist = manager.effective();
     const eligible = selectV4Eligible(listPoolsByTokens(db, { chain: "ETH", family: "v4" }, whitelist.tokens.keys()), whitelist, MANAGER);
     expect([...eligible.keys()].sort()).toEqual(ids(tracked));
-    expect(eligible.get(FEE_98_PERCENT.poolId)).toMatchObject({ poolId: FEE_98_PERCENT.poolId, tickSpacing: 200 });
+    expect(eligible.get(FEE_UNDER_HALF.poolId)).toMatchObject({ poolId: FEE_UNDER_HALF.poolId, tickSpacing: 200 });
+    expect(eligible.has(FEE_HALF.poolId)).toBe(false);
+    expect(eligible.has(FEE_98_PERCENT.poolId)).toBe(false);
   });
 
   it("reads each registry pool with its fee", async () => {

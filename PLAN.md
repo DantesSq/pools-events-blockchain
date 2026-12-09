@@ -791,26 +791,67 @@ v2 runs on the real databases (one bounded hour so far). What is left before it 
   cut short can show one on its own stream, marked stale. Cosmetic: the stop itself is reported
   correctly.
 
-### Parked (D33)
-A new pool between listed tokens is tracked about one cycle after its creation (D53), without
-these: the connectors and their candidate index stay parked.
-- **4d — connector derivation** (`src/tracker/whitelist/auto-connector.ts`, a `TokenSource`):
-  candidates = registry pairs containing a target; one hop; x becomes a connector iff not denied,
-  x/hub pool above that hub's floor, within top K counterparties of the target by route depth
-  (`min(value of target/x, value of x/hub)` in hub units), `decimals()` reads; exit at a fraction of
-  the entry threshold; connectors flagged `unverified` until a simulation check exists.
-  **Event-driven**: an in-memory candidate index (registry pairs containing a target + their
-  counterparties' x/hub pairs, latest reserves) is updated from every chain-wide Sync, so a pool that
-  becomes deep is admitted in that block and its Sync *is* its snapshot; no periodic reserve reads
-  beyond bootstrap.
-- **Probe tool** (`src/tools/connectors-probe.ts`, deferred): targets from manual + Binance, reserves
-  of target/x and x/hub pairs, report ranked by route depth — to set the gates from data.
-- **New pairs into the candidate index**: the creation logs are read at the head already (D53); with
-  the connectors they also feed the candidate index, so a pair that becomes deep is seen at once.
-- **4h — connector tests**: pair created mid-stream tracked, addendum list (hub never expands, one
-  hop only, gates, deny beats connector, hub beats target listing, top-K, no flap, unverified flag).
-  Sync replay, gap → resnapshot, rollback → resyncing → re-read and whitelist admit/evict are covered
-  by the 4e tests.
+### Connectors (4d) — D58–D60, built offline, deployed after the day-long check
+- **The probe** (D58, 2026-12-09). `src/tools/connectors-probe/main.ts <CHAIN> [--db=<copy>]
+  [--save=<prices file>] [--skip=<endpoint url>]`, read-only.
+  - Candidates come from the registry: tokens one pool from a target and one pool from a hub, by
+    the tracking rule.
+  - Prices are taken at the newest block every state stream checkpointed. Tracked pools come from
+    their checkpoint states (0 requests); the others are read live in chunks of 500 pools with 10 s
+    pauses, 2 requests per second per endpoint (1 for mevblocker), and saved as they land, so a rerun
+    reads only what is missing.
+  - Depth is what a pool pays out within 2% of its price, the smaller side, in USD, across its
+    ticks for v3 and v4.
+  - Run at block 26,588,688 on a copy of the VPS database, mevblocker skipped after it refused (it
+    bans the IP). About 600 requests for about 29,700 pools, plus about 370 lost before saving
+    existed.
+  - Found:
+    - 3,559 of 3,823 targets have under $1k of their own depth against the hubs.
+    - Routes deep enough are rare. At a $50k hub floor, K=3 and routes of $1k or more: 8 connectors
+      (wstETH, cbBTC, cirBTC, EURCV, eUSD, USDR, DFiUSD, JPYdf) for 13 targets. Only 2 targets pass
+      $10k that did not before: LBTC ($4 of its own, $96.7k through cbBTC) and weETH ($497, $32.7k
+      through wstETH).
+    - A depth gate admits junk: tokens whose v4 pools charge 99.96–100%, paired with dozens of
+      popular tokens, passed up to the $50k floor, and a frozen token ("USD (Dollars)", `0xd233…`,
+      whose `transfer` reverts from its holders) up to $10k.
+    - No arbitrage through connector routes at that block: gaps are below fees. The only "profits"
+      ran through the frozen token and a stale AMPL pair (2,441 AMPL in its reserves, 9.46 held).
+  - A depth gate needs those pools read again for every reading; that cost is why D59 has none.
+- **The connector source** (D59): `src/sources/auto-connector/` (D13), the `auto-connector`
+  `TokenSource`.
+  - A connector is a token neither whitelisted nor denied, with a pool the tracking rule would admit
+    with a target and one with a hub: v2, v3, hookless v4, fee under 50% (D60). One hop: the
+    source works from the whitelist without its own entries, so a connector never makes another.
+  - From the registry only: 0 requests. A new pool reaches the registry through discovery
+    (32 confirmations), and its connector arrives at the next refresh; the tip's pools (D53) are
+    not read for this. Refresh interval: proposed 10 minutes, set in step 3.
+  - Its pools come in by today's rule (D17): both tokens in the set, so pools between two connectors
+    are tracked too.
+  - No depth gate, no top-K, no exit threshold (P1–P3 dropped). The bot sees each route's live depth
+    and decides.
+  - The whitelist is not a safety list: no `unverified` flag, and the frozen token above would be
+    tracked. A trust check stays open.
+  - Removal: mass-removal threshold 1, as for the manual list, since the set is derived from our own
+    registry and a large drop follows a change of the target lists, not an outage. An empty refresh
+    is still ignored, so the last connector is never dropped. A dropped connector stays 24 h (grace).
+  - Opt-in: `--connectors` on the runner, off by default.
+  - Expected at block 26,588,688 (offline count on the copy): +18,613 pools for target–connector
+    and connector–hub pairs with the fee rule (6,056 v2, 4,025 v3, 8,532 v4). With D60's −18,211 v4
+    pools the total is about 60,800, against 60,367 today. Pools between two connectors come on top
+    (about 4,000 before the fee rule). Requests per block do not change (D55: each block's logs are
+    read once by topic); the new pools are snapshotted once at admission.
+- **The fee rule** (D60): a pool with a fee of 50% or more is never tracked, in every family. On the
+  copy that is 18,211 of the 49,873 v4 pools tracked today (37%), and none of v3's 5,984 (all 1% or
+  less). v2 fees are the forks' constants (0.25–0.30%). On deploy those pools leave tracking and their
+  Redis records go like any eviction.
+- **Steps** (one approval each): 1. this plan; 2. the fee rule in v3 and v4 selection, with tests;
+  3. the source, the flag and the connector tests; 4. an offline count on the copy against the
+  numbers above, then a VPS brief after the day-long check.
+- **4h — connector tests**: one hop only, hub never expands, deny beats connector, a target or hub
+  listing beats connector, pools with a fee of 50% or more and hooked v4 pools neither make a
+  connector nor are tracked, a new registry pool makes its connector at the next refresh, a
+  connector whose target leaves is dropped after the grace period. Sync replay, gap → resnapshot,
+  rollback → resyncing → re-read and whitelist admit/evict are covered by the 4e tests.
 
 ### Later — external token sources
 The CEX token source over Redis is done (D45, Part 1). A bridges source remains; the `TokenSource`
@@ -1064,7 +1105,8 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
 - **Left for ETH** (agreed 2026-12-08), in this order: fewer requests (above); a watcher for every
   chain (below, installed); the replica client importable as it is by the user's own consumer (the
   spread bot is the user's; below, done); the day-long check of the head-moved errors and the RSS
-  peak, any time; then the connectors (Parked, D33), before any new chain. Later: no time budget on
+  peak, any time; then the connectors (D58–D60, deployed after the day-long check), before any new
+  chain. Later: no time budget on
   the unit (`--max-seconds` optional; today the 2,000,000 s budget restarts it about every 23 days).
 - **The client for the user's bot** (D57, 2026-12-09). The bot imports `src/redis/client/index.ts`
   by path from a checkout of this repository (the user's choice, over copying the files or a
@@ -1124,8 +1166,7 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
     - systemd counts the page cache of `ETH.db` in the unit's memory: 637–942 MB, against the
       runner's own 399 MB resident. `MemoryMax=2G` reclaims cache before it kills anything.
     - "0 read, 4 unreadable" tokens at every start are the 4 known unreadable CEX tokens (step 1).
-    - Open: `git pull` fails on the VPS (`Permission denied (publickey)`), so the box cannot update
-      itself. `tracker-soak.service`, the 48-hour soak's transient unit of 2026-11-21 (exit 2, the
+    - Open: `tracker-soak.service`, the 48-hour soak's transient unit of 2026-11-21 (exit 2, the
       budget stop), keeps systemd "degraded" until `systemctl reset-failed tracker-soak.service`.
 - **State steps side by side**: the runner steps v2, v4 and v3 one after another on each head
   update; they share no stream, so they could step together. Measured (Part 1, step timings): 0.66 s
@@ -1245,18 +1286,17 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D55 | One `getLogs` per block for every reader of the runner (the user's choice, 2026-12-08): `BlockLogs`, shared by the state pollers', the tip's and discovery's `JournalLogSource`, reads a journaled block once by hash, by topic alone, with every event any reader has asked for, and gives each reader what its own filter (events, addresses) would; the copy is kept by block hash while the head journal holds the block, so discovery takes its pin's page from the copy made when that block was the head instead of reading it again at 32 confirmations (the user's choice). A reader whose events a copy lacks, as on a reader's first request after a start, reads the block again with them added; a failed read is not kept; a filter a copy cannot answer (no event, indexed arguments, an empty address list) reads for itself. Range pages, and so gap replays, stay each reader's own. Page validation against the journal moves to `logs/journal-page.ts` for both. Updates D44's "each family keeps its own state log query" for blocks read by hash | `src/tracker/logs/block-logs.ts`, `src/tracker/logs/journal-page.ts`, `src/tracker/logs/journal-source.ts`, `src/tracker/state/poll.ts`, `src/tracker/v{2,3,4}/workflow/workflow.ts`, `src/main.ts` |
 | D56 | A watcher apart from the tracker, alerting to Telegram (the user's choice, 2026-12-08). Every 15 s it reads each chain's head records (`MGET` only) and discovery's coverage (read-only database), and tells a problem once it has lasted 2 minutes: a stream with nothing published or with a block 2 minutes old, discovery more than `discoveryConfirmations` + 10 blocks behind the newest head, Redis or the database unreadable. The expected streams come from the config, named as the streams name themselves; a source it cannot read keeps its last reading. One plain-text message per chain per check, reminders every 30 minutes, a start message and a daily one at 09:00 UTC; a message is retried until Telegram answers `ok`. The token stays in an `EnvironmentFile` outside the repository | `src/watcher/`, `deploy/systemd/dex-v3-watcher.service`, `src/redis/publisher.ts` (`streamIdOf` exported), `src/tracker/discovery/head.ts` (`coverageEnd` exported) |
 | D57 | The user's bot imports the Redis client by path from a checkout of this repository (the user's choice, 2026-12-09): `src/redis/client/index.ts` exports the contract, `DexV3Replica` and `quoteExactInput`, and everything it reaches imports only relative paths (no viem, Bun, Node or `@/` alias), held by a test that walks the imports, `import type` included. The v2 constants and `V4TickLiquidity` move out of the files that import viem, re-exported where they were | `src/redis/client/index.ts`, `src/redis/__tests__/client-closure.test.ts`, `src/pools/v2/core/constants.ts`, `src/pools/v2/core/{abi,cpmm-math}.ts`, `src/pools/v4/core/{tick-walk,types}.ts` |
+| D58 | The connectors probe, built and run (2026-12-09, block 26,588,688): candidates from the registry, prices at the newest block every state stream checkpointed (tracked pools from their checkpoints, the others read live, paced and saved as they land), depth within 2% on both sides across ticks, in USD. Few targets gain a deep route (2 pass $10k that did not before), a depth gate admits 100%-fee and frozen tokens, and each reading costs about 600 requests. Updates D22 (the probe is no longer deferred) | `src/tools/connectors-probe/`, `src/tracker/db/repositories/pools.ts` (`listPoolsTouching`), `src/tracker/runner/state-families.ts` (`stateStreamScopes`, shared with the watcher) |
+| D59 | Connectors without a gate (the user's choice, 2026-12-09): every token neither whitelisted nor denied with a pool the tracking rule would admit with a target and one with a hub becomes a connector, found from the registry alone (0 requests), refreshed on a timer by the `auto-connector` source, opt-in with `--connectors`. Its pools are tracked by D17's rule; the bot judges depth and trust. Mass-removal threshold 1. Updates D17 (no floors anywhere), D18 (the registry on a timer, not the Sync stream), D20 (no gate), D33 (connectors no longer parked); P1–P3 dropped | Part 2 "Connectors (4d)"; to build: `src/sources/auto-connector/`, `src/tracker/runner/` |
+| D60 | A pool with a fee of 50% or more is never tracked, in every family (the user's choice, 2026-12-09): 18,211 of ETH's 49,873 tracked v4 pools, no v3 pool, and no v2 fork. Updates D37's "no fee cap" | to build: `src/tracker/v3/selection/`, `src/tracker/v4/selection/` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
-P1–P3 wait with the connectors (D33).
 | # | Item | Proposal |
 |---|---|---|
-| P1 | Per-hub depth floor for the connector gate (`minDepth` on hub entries in `tokens.ETH.json`, human units) | WETH 5; USDC/USDT/DAI/USD1/USDG 10,000 |
-| P2 | K counterparties per target | 10 |
-| P3 | Connector exit threshold | 50 % of entry |
 | P5 | mevblocker `maxRequestsPerSecond` | 4 (measured 429s just under 5) — not applied |
 
 ### Open (no proposal yet)
-- Trust/simulation check for connectors (fee-on-transfer, honeypot); until then every connector stays `unverified`.
+- Trust check for tokens (fee-on-transfer, rebasing, frozen): the probe's simulated `transfer` from a holding pool found the frozen token of D58. The tracker tracks; until a check exists, the bot judges.
 - Which endpoints other chains use for head triggers (WSS/flashblocks) — after ETH.
 
 ---
