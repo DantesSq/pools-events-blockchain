@@ -280,8 +280,10 @@ Node, no `@/` alias, which `src/redis/__tests__/client-closure.test.ts` holds to
   needs `moduleResolution` `bundler`, since the imports have no file extensions, and a runtime's
   globals (`structuredClone`).
 - It only reads Redis. It takes Redis as one `send(command, args)` function: Bun's `client.send`, or
-  ioredis's `(name, args) => redis.call(name, ...args)`. Give it a connection of its own, since
-  `XREAD BLOCK` holds the connection while it waits.
+  ioredis's `(name, args) => redis.call(name, ...args)`, over RESP2 or RESP3 (ioredis 6's default,
+  which answers `XREAD` as one flat list). An `XREAD` reply of any other shape fails `update()` rather
+  than read as "nothing new". Give it a connection of its own, since `XREAD BLOCK` holds the connection
+  while it waits.
 
   ```ts
   import { RedisClient } from "bun";

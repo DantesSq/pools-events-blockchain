@@ -237,11 +237,24 @@ export class DexV3Replica {
   }
 }
 
-/** `XREAD`'s entries for one key: a RESP3 client (Bun) answers a map by key, a RESP2 one (ioredis) `[[key, entries]]`. */
+/**
+ * `XREAD`'s entries for one key. Over RESP2 a client answers `[[key, entries]]`; over RESP3 a map,
+ * which Bun gives as an object and ioredis 6 as one flat `[key, entries]`. Any other shape, or one
+ * without the key, THROWS: taken for "nothing new", it would leave the records frozen behind heads
+ * that still stand.
+ */
 export function streamEntries(reply: unknown, key: string): [string, string[]][] {
   if (reply === null || reply === undefined) return [];
-  if (Array.isArray(reply)) return (reply as [string, [string, string[]][]][]).find(([name]) => name === key)?.[1] ?? [];
-  return (reply as Record<string, [string, string[]][]>)[key] ?? [];
+  const entries = entriesOf(reply, key);
+  if (!Array.isArray(entries)) throw new Error(`XREAD answered in a shape this client does not read: ${JSON.stringify(reply)?.slice(0, 120)}`);
+  return entries as [string, string[]][];
+}
+
+function entriesOf(reply: unknown, key: string): unknown {
+  if (!Array.isArray(reply)) return reply !== null && typeof reply === "object" && !(reply instanceof Map) ? (reply as Record<string, unknown>)[key] : undefined;
+  if (typeof reply[0] !== "string") return (reply.find((pair) => Array.isArray(pair) && pair[0] === key) as unknown[] | undefined)?.[1];
+  for (let i = 0; i + 1 < reply.length; i += 2) if (reply[i] === key) return reply[i + 1];
+  return undefined;
 }
 
 function changeOf(fields: readonly string[]): WireChange | null {

@@ -299,11 +299,17 @@ maybe("dex:v3 replica", () => {
 });
 
 describe("dex:v3 client, without a Redis", () => {
-  it("reads XREAD's entries from a RESP3 client's map and a RESP2 client's array alike", () => {
+  it("reads XREAD's entries as Bun, ioredis 6 over RESP3 and a client over RESP2 answer them, and refuses any other shape", () => {
     const entries: [string, string[]][] = [["1-0", ["d", "{}"]]];
+    // as each answered a local Redis on 2026-12-12
     expect(streamEntries({ key: entries }, "key")).toEqual(entries);
+    expect(streamEntries(["other", [], "key", entries], "key")).toEqual(entries);
     expect(streamEntries([["other", []], ["key", entries]], "key")).toEqual(entries);
     expect(streamEntries(null, "key")).toEqual([]);
+    // taken for "nothing new", each of these would freeze the replica behind heads that still stand
+    for (const reply of [["other", entries], [["other", entries]], { other: entries }, new Map([["key", entries]]), [], "OK", 1]) {
+      expect(() => streamEntries(reply, "key")).toThrow("XREAD answered in a shape");
+    }
   });
 
   it("imports only relative paths and nothing of Bun, so another project can copy it", () => {
