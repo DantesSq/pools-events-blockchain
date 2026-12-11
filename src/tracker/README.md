@@ -300,7 +300,9 @@ Node, no `@/` alias, which `src/redis/__tests__/client-closure.test.ts` holds to
 
 `DexV3Replica` reads everything in the contract's order, then follows the changes
 stream one entry at a time; it reads everything again on a `reset`, a new epoch or a missing `seq`,
-and reads the heads again after each wait of at most `blockMs`. A stream is `usable` while its head
+and reads the heads again after each wait of at most `blockMs`. `update()` also returns `changed`:
+each stream an applied step moved, with the pools those steps changed or removed, so a caller
+recomputes only what they touch; after `reloaded`, any pool may have changed. A stream is `usable` while its head
 stood at the last read, names the epoch and is younger than 60 s. `quoteExactInput(record, tokenIn,
 amountIn)` gives the pool's own answer to the wei, or `beyond-band` when the swap would leave the
 band: the v3 and v4 walks take the band as their `window`, so a pool whose liquidity has no

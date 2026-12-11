@@ -11,6 +11,14 @@ export type ReloadReason = "start" | "reset" | "epoch" | "seq-gap" | "unreadable
 
 export type ReplicaOptions = { blockMs?: number; now?: () => number };
 
+export type ReplicaUpdate = {
+  applied: number;
+  /** after it, any pool may have changed */
+  reloaded?: ReloadReason;
+  /** each stream an applied step moved, with the pools those steps changed or removed; a removed pool is gone from `pools(stream)` */
+  changed: ReadonlyMap<StreamId, ReadonlySet<string>>;
+};
+
 const SCAN_HINT = 1_000;
 const MGET_CHUNK = 500;
 const READ_COUNT = 500;
@@ -116,10 +124,11 @@ export class DexV3Replica {
   }
 
   /** Applies the entries written since the last call, or reads everything again when one cannot follow; then reads the heads. */
-  async update(): Promise<{ applied: number; reloaded?: ReloadReason }> {
+  async update(): Promise<ReplicaUpdate> {
+    const changed = new Map<StreamId, Set<string>>();
     if (!this.loaded) {
       await this.load("start");
-      return { applied: 0, reloaded: "start" };
+      return { applied: 0, reloaded: "start", changed };
     }
     const key = changesKey(this.chain);
     const reply = await this.send("XREAD", ["COUNT", String(READ_COUNT), "BLOCK", String(this.blockMs), "STREAMS", key, this.lastId]);
@@ -129,21 +138,24 @@ export class DexV3Replica {
       const reason = whyReload(change, this.epochId, this.lastSeq);
       if (reason) {
         await this.load(reason);
-        return { applied, reloaded: reason };
+        return { applied, reloaded: reason, changed };
       }
       const step = change as Extract<WireChange, { kind: "step" }>;
-      await this.applyStep(step);
+      await this.applyStep(step, changed);
       this.lastId = id;
       this.lastSeq = step.seq;
       this.counts.entries++;
       applied++;
     }
     await this.readHeads();
-    return { applied };
+    return { applied, changed };
   }
 
   /** A record named by the entry may since have been replaced or removed: what Redis holds now is the answer. */
-  private async applyStep(step: Extract<WireChange, { kind: "step" }>): Promise<void> {
+  private async applyStep(step: Extract<WireChange, { kind: "step" }>, changed: Map<StreamId, Set<string>>): Promise<void> {
+    const touched = changed.get(step.stream) ?? new Set<string>();
+    changed.set(step.stream, touched);
+    for (const id of [...step.changed, ...step.removed]) touched.add(id);
     const stream = this.recordsOf(step.stream);
     const values = await this.mget(step.changed.map((id) => poolKey(this.chain, step.stream, id)));
     for (const [index, id] of step.changed.entries()) {

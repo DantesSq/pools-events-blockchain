@@ -161,6 +161,30 @@ maybe("dex:v3 replica", () => {
     expect((await fresh()).tokens).toEqual({});
   });
 
+  it("names the pools its applied steps changed or removed, by stream", async () => {
+    const p = publisher([A, B, C]);
+    const stream = v2Stream([[A.poolId, reserves(10n)], [B.poolId, reserves(30n)], [C.poolId, reserves(5n)]]);
+    await p.publishV2(stream, timed(9));
+    const r = await replica();
+    expect(await r.update()).toEqual({ applied: 0, reloaded: "start", changed: new Map() });
+    expect((await r.update()).changed).toEqual(new Map());
+
+    stream.evict([A.poolId]);
+    apply(stream, 10, [syncLog(chain[10]!, B.poolId, 31n, 41n)]);
+    await p.publishV2(stream, timed(10));
+    apply(stream, 11, []);
+    await p.publishV2(stream, timed(11));
+    const { applied, changed } = await r.update();
+    expect(applied).toBe(2);
+    expect(changed).toEqual(new Map([["v2", new Set([B.poolId, A.poolId])]]));
+    expect(r.pools("v2").has(A.poolId)).toBe(false);
+
+    // a block that changed nothing still moves its stream
+    apply(stream, 12, []);
+    await p.publishV2(stream, timed(12));
+    expect((await r.update()).changed).toEqual(new Map([["v2", new Set()]]));
+  });
+
   it("follows a step written in several transactions", async () => {
     const many = Array.from({ length: 1_200 }, (_, n) => ({ ...A, poolId: toHex(0x1000 + n, { size: 20 }) }));
     const p = publisher(many);
