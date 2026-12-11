@@ -2,7 +2,8 @@ import type { V2TrackedState } from "@/tracker/v2/state";
 import type { V3TrackedState } from "@/tracker/v3/state";
 import type { V4TrackedState } from "@/tracker/v4/state";
 import type { TickBand } from "@/tracker/clmm/band";
-import { CONTRACT_VERSION, type StreamId, type WireToken, type WireV2Pool, type WireV3Pool, type WireV4Pool } from "./contract";
+import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
+import { CONTRACT_VERSION, type StreamId, type WireListedToken, type WireToken, type WireV2Pool, type WireV3Pool, type WireV4Pool } from "./contract";
 
 /** what a record says of a pool that its state does not: from the registry, the protocol and the token catalog */
 export type PoolFacts = {
@@ -41,6 +42,13 @@ export function v4Record(facts: PoolFacts, state: V4TrackedState, band: TickBand
     ...base(facts, state.blockNumber), family: "v4", poolManager: facts.source, hooks, ...depth(state, band, tickSpacing),
     lpFee: state.lpFee, protocolFee: state.protocolFee,
   };
+}
+
+/** The whitelist as the token table; a denied token is not in it. In address order, so the same whitelist is always the same table. */
+export function listedTokens(whitelist: Pick<EffectiveWhitelist, "tokens">): WireListedToken[] {
+  return [...whitelist.tokens.values()]
+    .map(({ address, role, stablecoin, aliasOf }) => ({ address, role, stablecoin: stablecoin === true, aliasOf: aliasOf ?? null }))
+    .sort((a, b) => (a.address < b.address ? -1 : a.address > b.address ? 1 : 0));
 }
 
 function base({ chain, stream, id, protocol, token0, token1 }: PoolFacts, blockNumber: bigint) {

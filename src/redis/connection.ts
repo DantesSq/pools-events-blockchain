@@ -1,7 +1,7 @@
 import { RedisClient } from "bun";
 import {
-  CHANGES_FIELD, CONTRACT_VERSION, HEAD_TTL_MS, changesKey, epochKey, headKey, headMatch, parseEpoch, poolKey, poolMatch,
-  type StreamId, type WireChange, type WireEpoch, type WireHead, type WirePool,
+  CHANGES_FIELD, CONTRACT_VERSION, HEAD_TTL_MS, changesKey, epochKey, headKey, headMatch, parseEpoch, poolKey, poolMatch, tokensKey, tokensRevKey,
+  type StreamId, type WireChange, type WireEpoch, type WireHead, type WireListedToken, type WirePool, type WireTokenTable, type WireTokenTableRev,
 } from "./contract";
 import { withinTime } from "./within-time";
 
@@ -55,6 +55,7 @@ export class PublishConnection {
     // a restarted publisher must never repeat an epoch, whatever its clock says
     this.epochId = Math.max(now, (previous?.epoch ?? 0) + 1);
     await this.deleteMatching(headMatch(this.chain));
+    await this.command("UNLINK", tokensKey(this.chain), tokensRevKey(this.chain));
     const epoch: WireEpoch = { v: CONTRACT_VERSION, epoch: this.epochId, startedAt: now };
     await this.command("SET", epochKey(this.chain), JSON.stringify(epoch));
     await this.deleteMatching(poolMatch(this.chain));
@@ -82,6 +83,13 @@ export class PublishConnection {
       if (i === chunks - 1) commands.push(this.headCommand(head));
       await this.transaction(commands);
     }
+  }
+
+  /** The table and its marker together: a reader that sees the marker finds the table it names. */
+  async writeTokenTable(rev: number, tokens: readonly WireListedToken[]): Promise<void> {
+    const table: WireTokenTable = { v: CONTRACT_VERSION, epoch: this.epochId, rev, tokens: [...tokens] };
+    const marker: WireTokenTableRev = { v: CONTRACT_VERSION, epoch: this.epochId, rev };
+    await this.transaction([["SET", tokensKey(this.chain), JSON.stringify(table)], ["SET", tokensRevKey(this.chain), JSON.stringify(marker)]]);
   }
 
   /** The stream stands where it stood: only its head record is written again, so that it does not expire. */

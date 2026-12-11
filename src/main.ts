@@ -111,6 +111,7 @@ export async function main(args: string[]): Promise<number> {
           }
           // owed until it completes: after a failed cycle it runs again even if the head has not moved since
           if (discoveryReady(update, config)) discoveryOwed = true;
+          if (publisher && whitelist) publisher.holdTokenTable(whitelist.effective());
           const stateSteps: TimedStep[] = [];
           if (v2 && whitelist) {
             const began = performance.now();

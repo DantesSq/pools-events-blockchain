@@ -13,11 +13,12 @@ import type { TokenCatalog } from "@/tracker/tokens";
 import type { V2Stream, V2TrackedState } from "@/tracker/v2/state";
 import type { V3Stream, V3TrackedState } from "@/tracker/v3/state";
 import type { V4Stream, V4TrackedState } from "@/tracker/v4/state";
+import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
 import type { NormalizedChain } from "@/types/chains";
 import { PublishConnection, SupersededError } from "./connection";
-import { CONTRACT_VERSION, type StreamId, type WireHead, type WirePool, type WireToken } from "./contract";
+import { CONTRACT_VERSION, type StreamId, type WireHead, type WireListedToken, type WirePool, type WireToken } from "./contract";
 import { PublishedPools } from "./published-pools";
-import { ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
+import { listedTokens, ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
 
 /** between a failure and the next try: a Redis that hangs must not cost every step its timeout */
 const RETRY_MS = 10_000;
@@ -44,6 +45,9 @@ export type RedisPublisherOptions = {
 };
 
 type StreamOutput = { pools: PublishedPools; registry: Map<PoolId, TokenPairPool>; block: BlockHeader | undefined };
+/** `json` is what is compared: the whitelist says nothing of a stablecoin flag that changed */
+type HeldTable = { tokens: WireListedToken[]; json: string };
+type WrittenTable = { epoch: number; rev: number; json: string; count: number };
 type Priceable<State> = (state: State) => boolean;
 /** nothing when the record cannot be made: the protocol's fee or the pool's spacing is not known */
 type Encode<State> = (facts: PoolFacts, state: State, pool: TokenPairPool) => WirePool | undefined;
@@ -59,6 +63,8 @@ export class RedisPublisher {
   private readonly log: Pick<Console, "info" | "warn" | "error">;
   private connection: PublishConnection | undefined;
   private streams = new Map<StreamId, StreamOutput>();
+  private heldTable: HeldTable | undefined;
+  private writtenTable: WrittenTable | undefined;
   private retryAt = 0;
   private superseded = false;
   private failures = 0;
@@ -81,10 +87,22 @@ export class RedisPublisher {
     return this.publish(stream, head, ticksPriceable, encodeV4);
   }
 
+  /**
+   * The whitelist the token table should show. Nothing is written here: the table goes out with the
+   * next stream publish, so it never comes between the commands of a transaction on the one connection.
+   */
+  holdTokenTable(whitelist: Pick<EffectiveWhitelist, "tokens">): void {
+    const tokens = listedTokens(whitelist);
+    const json = JSON.stringify(tokens);
+    if (json !== this.heldTable?.json) this.heldTable = { tokens, json };
+  }
+
   status() {
+    const table = this.writtenTable;
     return {
       epoch: this.connection?.epoch, failures: this.failures, superseded: this.superseded,
       streams: [...this.streams].map(([stream, { pools, block }]) => ({ stream, pools: pools.size, block: block?.number })),
+      tokens: table && { rev: table.rev, count: table.count },
     };
   }
 
@@ -111,6 +129,7 @@ export class RedisPublisher {
     const began = performance.now();
     try {
       const connection = await this.connected();
+      await this.writeTokenTable(connection);
       const { records, removed, moved } = await this.write(connection, id, stream, head, priceable, encode);
       metrics?.time("publish", performance.now() - began);
       metrics?.page(records + removed);
@@ -164,6 +183,18 @@ export class RedisPublisher {
     else await connection.refreshHead(wireHead);
     output.block = head;
     return { records: records.length, removed: removed.length, moved };
+  }
+
+  /** Before the stream's own write, so no head of an epoch stands before its table. */
+  private async writeTokenTable(connection: PublishConnection): Promise<void> {
+    const held = this.heldTable;
+    const written = this.writtenTable;
+    if (!held) return;
+    const sameEpoch = written !== undefined && written.epoch === connection.epoch;
+    if (sameEpoch && written.json === held.json) return;
+    const rev = sameEpoch ? written.rev + 1 : 1;
+    await connection.writeTokenTable(rev, held.tokens);
+    this.writtenTable = { epoch: connection.epoch, rev, json: held.json, count: held.tokens.length };
   }
 
   private recordOf<State>(id: StreamId, poolId: PoolId, state: State, output: StreamOutput, encode: Encode<State>): WirePool | "unpriceable" | "waiting" {

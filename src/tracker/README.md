@@ -259,8 +259,14 @@ it; it imports nothing, so a consumer copies it.
   most every 10 s it tries again, with a new epoch that clears what was there and writes everything.
 - A second publisher for the same chain takes over, and the first stops publishing for good.
 - A clean stop withdraws the heads; after a crash they expire in 60 s.
+- The token table (D64) is the effective whitelist: each token's role, `stablecoin`, and on address(0)
+  the wrapped token it stands for. The runner hands it to the publisher once per cycle, and the next
+  publish writes it when it differs by value, as one value with its marker in one transaction, before
+  the epoch's first head and again under a new epoch. Nothing is written from the whitelist's timers:
+  the connection's transactions would interleave.
 - Metrics: streams `redis:<stream>` with `publish` (ms of one write) and `block-age` (from the block's
-  own time to its write). The report lists epoch, failures and records under `published`.
+  own time to its write). The report lists epoch, failures, records and the token table's `rev` and
+  count under `published`.
 - The watcher (`src/watcher/`, D56) reads these head records and discovery's coverage from outside,
   and alerts to Telegram when a stream goes quiet or stuck, or discovery stops, for 2 minutes
   (`deploy/README.md`).
@@ -298,7 +304,12 @@ and reads the heads again after each wait of at most `blockMs`. A stream is `usa
 stood at the last read, names the epoch and is younger than 60 s. `quoteExactInput(record, tokenIn,
 amountIn)` gives the pool's own answer to the wei, or `beyond-band` when the swap would leave the
 band: the v3 and v4 walks take the band as their `window`, so a pool whose liquidity has no
-initialized tick inside its band (a full-range position) is quoted too.
+initialized tick inside its band (a full-range position) is quoted too. `tokens()` is the token
+table by lowercase address, as pool records name tokens: read with everything else, and again when
+its marker, read with the heads, names another `rev`; each new read is another map, so a caller that
+derives its hubs from it can tell when to derive them again. It is empty while the epoch has none, or
+when the table cannot be read, and for up to one cycle after the whitelist changed a pool may name a
+token it does not list yet, or no longer lists.
 
 Contract reads at a block go through `providers/multicall.ts`: one `eth_call` per page, sized by
 the endpoint's measured `maxMulticallCalls` (256 when unmeasured). A refused request is the

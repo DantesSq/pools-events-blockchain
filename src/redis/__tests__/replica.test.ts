@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { RedisClient } from "bun";
-import { toHex, type Address } from "viem";
+import { toHex, zeroAddress, type Address } from "viem";
 import { getAmountOut } from "@/pools/v2/core/cpmm-math";
 import { walkExactInput as walkV3 } from "@/pools/v3/core/tick-walk";
 import { walkExactInput as walkV4 } from "@/pools/v4/core/tick-walk";
@@ -14,7 +14,7 @@ import type { StateLog } from "@/tracker/state/stream";
 import type { PoolId } from "@/tracker/state/undo-journal";
 import type { TokenMetadata } from "@/tracker/tokens";
 import { createV2Stream, type V2TrackedState } from "@/tracker/v2/state";
-import { record, registryDb, syncLog, token, USDC, WETH } from "@/tracker/v2/__tests__/fixtures/pairs";
+import { record, registryDb, syncLog, token, USDC, WETH, whitelist } from "@/tracker/v2/__tests__/fixtures/pairs";
 import { createV3Stream, type V3TrackedState } from "@/tracker/v3/state";
 import { v3Pool } from "@/tracker/v3/__tests__/fixtures/registry";
 import { createV4Stream, type V4TrackedState } from "@/tracker/v4/state";
@@ -22,7 +22,7 @@ import { MANAGER, v4Pool } from "@/tracker/v4/__tests__/fixtures/registry";
 import { REDIS_SERVER, TestRedis } from "../__fixtures__/test-redis";
 import { DexV3Replica, streamEntries, type ReloadReason } from "../client/replica";
 import { quoteExactInput } from "../client/quote";
-import { HEAD_TTL_MS, changesKey, type WireV2Pool, type WireV3Pool, type WireV4Pool } from "../contract";
+import { HEAD_TTL_MS, changesKey, tokensKey, tokensRevKey, type WireV2Pool, type WireV3Pool, type WireV4Pool } from "../contract";
 import { RedisPublisher } from "../publisher";
 
 const quiet = { info() {}, warn() {}, error() {} };
@@ -43,9 +43,12 @@ function apply(stream: ReturnType<typeof v2Stream>, number: number, logs: StateL
   stream.applyPage({ from: header.number, to: header.number, logs }, header, [header]);
 }
 
-/** A replica's pools as plain data, to compare two replicas whatever order they were read in. */
+/** A replica's pools and token table as plain data, to compare two replicas whatever order they were read in. */
 function contents(replica: DexV3Replica) {
-  return Object.fromEntries(replica.streamIds().map((stream) => [stream, Object.fromEntries(replica.pools(stream))]));
+  return {
+    pools: Object.fromEntries(replica.streamIds().map((stream) => [stream, Object.fromEntries(replica.pools(stream))])),
+    tokens: Object.fromEntries(replica.tokens()),
+  };
 }
 
 /** Updates until nothing is left to apply; the reasons it read everything again, in order. */
@@ -96,14 +99,18 @@ maybe("dex:v3 replica", () => {
   it("reads what the publisher wrote, follows its steps, and ends equal to a reader that starts now", async () => {
     const p = publisher([A, B, C]);
     const stream = v2Stream([[A.poolId, reserves(10n)], [B.poolId, reserves(30n)], [C.poolId, reserves(0n)]]);
+    p.holdTokenTable(whitelist([[WETH!, "hub"], [USDC!, "hub"], [token(3), "target"]]));
     await p.publishV2(stream, timed(9));
     const r = await replica();
     expect(await follow(r)).toEqual(["start"]);
     expect([...r.pools("v2").keys()].sort()).toEqual([A.poolId, B.poolId].sort());
     expect(r.usable("v2")).toBe(true);
+    expect(r.tokens().get(token(3))).toEqual({ address: token(3), role: "target", stablecoin: false, aliasOf: null });
+    expect(r.tokens().get(zeroAddress)).toMatchObject({ role: "hub", aliasOf: WETH });
 
     stream.evict([A.poolId]);
     apply(stream, 10, [syncLog(chain[10]!, B.poolId, 31n, 41n), syncLog(chain[10]!, C.poolId, 7n, 8n, 1)]);
+    p.holdTokenTable(whitelist([[WETH!, "hub"], [USDC!, "hub"], [token(3), "connector"]]));
     await p.publishV2(stream, timed(10));
     apply(stream, 11, [syncLog(chain[11]!, C.poolId, 9n, 9n)]);
     await p.publishV2(stream, timed(11));
@@ -114,6 +121,44 @@ maybe("dex:v3 replica", () => {
     expect(r.pools("v2").size).toBe(r.head("v2")!.pools);
     expect(r.stepBlock("v2")).toBe(11);
     expect(r.epoch).toBe(p.status().epoch);
+    expect(r.tokens().get(token(3))).toMatchObject({ role: "connector" });
+  });
+
+  it("reads a new token table by its marker alone, and takes one it cannot read or of another epoch for none", async () => {
+    const first = publisher([A]);
+    const stream = v2Stream([[A.poolId, reserves(10n)]]);
+    const listed = whitelist([[WETH!, "hub"], [USDC!, "hub"]]);
+    first.holdTokenTable(listed);
+    await first.publishV2(stream, timed(9));
+    const r = await replica();
+    await follow(r);
+    expect(r.tokens().get(USDC!)).toMatchObject({ stablecoin: false });
+    const seen = r.tokens();
+    await first.publishV2(stream, timed(9));
+    await follow(r);
+    expect(r.tokens()).toBe(seen);
+    // the stream stands still: no entry is written, only the table and its marker
+    listed.tokens.get(USDC!)!.stablecoin = true;
+    first.holdTokenTable(listed);
+    await first.publishV2(stream, timed(9));
+    expect(await follow(r)).toEqual([]);
+    expect(r.tokens()).not.toBe(seen);
+    expect(r.tokens().get(USDC!)).toMatchObject({ stablecoin: true });
+
+    const [table, marker] = [await redis.get(tokensKey("ETH")), await redis.get(tokensRevKey("ETH"))];
+    await redis.ask("SET", tokensKey("ETH"), "{");
+    await redis.ask("SET", tokensRevKey("ETH"), JSON.stringify({ v: 1, epoch: r.epoch, rev: 9 }));
+    await follow(r);
+    await follow(r);
+    expect(r.stats.unreadableRecords).toBe(1);
+    expect(r.tokens().size).toBe(0);
+
+    await publisher([A]).publishV2(v2Stream([[A.poolId, reserves(10n)]]), timed(9));
+    await redis.ask("SET", tokensKey("ETH"), table!);
+    await redis.ask("SET", tokensRevKey("ETH"), marker!);
+    expect(await follow(r)).toEqual(["reset"]);
+    expect(r.tokens().size).toBe(0);
+    expect((await fresh()).tokens).toEqual({});
   });
 
   it("follows a step written in several transactions", async () => {

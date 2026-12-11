@@ -1,6 +1,7 @@
 import {
-  CHANGES_FIELD, HEAD_TTL_MS, changesKey, epochKey, headKey, headMatch, parseChange, parseEpoch, parseHead, parsePool, poolKey, poolMatch,
-  type StreamId, type WireChange, type WireHead, type WirePool,
+  CHANGES_FIELD, HEAD_TTL_MS, changesKey, epochKey, headKey, headMatch, parseChange, parseEpoch, parseHead, parsePool, parseTokenTable,
+  parseTokenTableRev, poolKey, poolMatch, tokensKey, tokensRevKey,
+  type StreamId, type WireChange, type WireHead, type WireListedToken, type WirePool,
 } from "../contract";
 
 /** One Redis command and its reply: Bun's `client.send(name, args)`, or ioredis's `(name, args) => redis.call(name, ...args)`. */
@@ -32,6 +33,8 @@ export class DexV3Replica {
   private readonly heads = new Map<StreamId, WireHead>();
   private readonly standing = new Set<StreamId>();
   private readonly stepBlocks = new Map<StreamId, number>();
+  private listed = new Map<string, WireListedToken>();
+  private tableRev: number | undefined;
   private readonly counts = { loads: 0, entries: 0, unreadableRecords: 0, reloads: {} as Partial<Record<ReloadReason, number>> };
 
   constructor(send: RedisSend, chain: string, options: ReplicaOptions = {}) {
@@ -55,6 +58,15 @@ export class DexV3Replica {
 
   pools(stream: StreamId): ReadonlyMap<string, WirePool> {
     return this.records.get(stream) ?? new Map();
+  }
+
+  /**
+   * The token table by lowercase address, as pool records name tokens; empty while the epoch has none.
+   * Another map each time the table is read again: a caller that derives its hubs from it derives them
+   * again when this is not the map it saw.
+   */
+  tokens(): ReadonlyMap<string, WireListedToken> {
+    return this.listed;
   }
 
   /** The stream's head as last read, whether or not it still stands. */
@@ -91,6 +103,8 @@ export class DexV3Replica {
     this.records.clear();
     this.stepBlocks.clear();
     for (const record of await this.readAll(poolMatch(this.chain), parsePool)) this.store(record);
+    this.tableRev = undefined;
+    await this.readTable();
     this.heads.clear();
     this.standing.clear();
     for (const head of await this.readAll(headMatch(this.chain), parseHead)) {
@@ -143,11 +157,10 @@ export class DexV3Replica {
     this.stepBlocks.set(step.stream, step.block);
   }
 
-  /** Head refreshes write no entry, so every update reads them again. */
+  /** Head refreshes and token tables write no entry, so every update reads the heads and the table's marker again. */
   private async readHeads(): Promise<void> {
     const streams = this.streamIds();
-    if (streams.length === 0) return;
-    const values = await this.mget(streams.map((stream) => headKey(this.chain, stream)));
+    const values = await this.mget([...streams.map((stream) => headKey(this.chain, stream)), tokensRevKey(this.chain)]);
     this.standing.clear();
     for (const [index, stream] of streams.entries()) {
       const head = parseHead(values[index] ?? null);
@@ -155,6 +168,22 @@ export class DexV3Replica {
       this.heads.set(stream, head);
       this.standing.add(stream);
     }
+    const marker = parseTokenTableRev(values[streams.length] ?? null);
+    if (marker && marker.epoch === this.epochId && marker.rev !== this.tableRev) {
+      // once per rev: a table this reader cannot parse is not fetched again on every update
+      this.tableRev = marker.rev;
+      await this.readTable();
+    }
+  }
+
+  /** A table of another epoch, or one that cannot be read, is none: the roles are not known yet. */
+  private async readTable(): Promise<void> {
+    const value = await this.send("GET", [tokensKey(this.chain)]) as string | null;
+    const table = parseTokenTable(value);
+    if (!table && value !== null) this.counts.unreadableRecords++;
+    const current = table && table.epoch === this.epochId ? table : null;
+    this.listed = new Map(current?.tokens.map((token) => [token.address, token]) ?? []);
+    if (current) this.tableRev = current.rev;
   }
 
   private store(record: WirePool): void {

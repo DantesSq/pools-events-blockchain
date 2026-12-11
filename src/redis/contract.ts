@@ -7,7 +7,8 @@
  * To read everything, in this order:
  *  1. the last id of the changes stream (`XREVRANGE key + - COUNT 1`, or `0-0` when it is empty);
  *  2. the epoch;
- *  3. every pool record (`SCAN MATCH poolMatch(chain)`, then `MGET`) and every head record;
+ *  3. every pool record (`SCAN MATCH poolMatch(chain)`, then `MGET`), the token table and every head
+ *     record;
  *  4. `XREAD` from the id of step 1. For each `step` entry read the records of `changed` again and
  *     forget the pools of `removed`.
  * Read everything again when an entry's epoch is not the one of step 2, when its `seq` is not the
@@ -20,6 +21,12 @@
  * FRESHNESS is the stream's, not the pool's: a pool's record changes only when the pool does. A
  * stream may be used while its head record exists and names the current epoch; it is written last,
  * after the stream's records, and it expires when the tracker stops refreshing it.
+ *
+ * The TOKEN TABLE is the tracker's whitelist. It belongs to the epoch and is written whole, before
+ * the epoch's first head; read it again when its marker (`tokensRevKey`) names another `rev`. No
+ * table, or one of another epoch, means the roles are not known yet, not that there are no hubs. For
+ * up to one cycle after the whitelist changed, a pool may name a token the table does not list yet,
+ * or no longer lists: such a token is unknown.
  */
 
 export const PREFIX = "dex:v3";
@@ -37,6 +44,9 @@ export const headMatch = (chain: string) => `${PREFIX}:head:${chain}:*`;
 /** `id` is the pool's address, or the v4 pool id; a v4 id is unique only inside its PoolManager */
 export const poolKey = (chain: string, stream: StreamId, id: string) => `${PREFIX}:pool:${chain}:${stream}:${id}`;
 export const poolMatch = (chain: string) => `${PREFIX}:pool:${chain}:*`;
+/** outside `head:` and `pool:`, so no scan of the streams or the pools meets them */
+export const tokensKey = (chain: string) => `${PREFIX}:tokens:${chain}`;
+export const tokensRevKey = (chain: string) => `${PREFIX}:tokens-rev:${chain}`;
 /** the one field of a changes entry */
 export const CHANGES_FIELD = "d";
 
@@ -121,6 +131,29 @@ export type WireHead = {
   pools: number;
 };
 
+/**
+ * A hub is a quote asset picked by hand. A target is listed by a CEX or by hand. A connector is any
+ * other token with a pool to a target and one to a hub: nothing vouches for it.
+ */
+export const WIRE_TOKEN_ROLES = ["hub", "target", "connector"] as const;
+export type WireTokenRole = (typeof WIRE_TOKEN_ROLES)[number];
+
+export type WireListedToken = {
+  /** lowercase */
+  address: string;
+  role: WireTokenRole;
+  /** meant to be a dollar; whether it trades at one now is the reader's to check */
+  stablecoin: boolean;
+  /** on the native currency (the zero address) only: the wrapped token it stands for */
+  aliasOf: string | null;
+};
+
+/** `rev` counts the tables of one epoch, from 1; `tokens` are in address order */
+export type WireTokenTable = { v: number; epoch: number; rev: number; tokens: WireListedToken[] };
+
+/** written with the table, in one transaction, and small enough to read with the heads */
+export type WireTokenTableRev = { v: number; epoch: number; rev: number };
+
 export type WireChange =
   | { v: number; epoch: number; seq: number; kind: "reset" }
   | { v: number; epoch: number; seq: number; kind: "step"; stream: StreamId; block: number; changed: string[]; removed: string[] };
@@ -159,6 +192,18 @@ export function parseChange(json: string | null): WireChange | null {
     ? (value as WireChange) : null;
 }
 
+/** One bad entry refuses the table: a payload that changed its shape is not trusted about the rest. */
+export function parseTokenTable(json: string | null): WireTokenTable | null {
+  const value = parseVersioned(json);
+  if (typeof value?.epoch !== "number" || typeof value.rev !== "number" || !Array.isArray(value.tokens)) return null;
+  return value.tokens.every(isListedToken) ? (value as WireTokenTable) : null;
+}
+
+export function parseTokenTableRev(json: string | null): WireTokenTableRev | null {
+  const value = parseVersioned(json);
+  return typeof value?.epoch === "number" && typeof value.rev === "number" ? (value as WireTokenTableRev) : null;
+}
+
 /** `any`: the parsers above decide what the value is */
 function parseVersioned(json: string | null): any {
   if (json === null) return null;
@@ -173,6 +218,12 @@ function parseVersioned(json: string | null): any {
 function isToken(value: unknown): value is WireToken {
   const token = value as Partial<WireToken> | null | undefined;
   return typeof token?.address === "string" && typeof token.decimals === "number";
+}
+
+function isListedToken(value: unknown): value is WireListedToken {
+  const token = value as Partial<WireListedToken> | null | undefined;
+  return typeof token?.address === "string" && (WIRE_TOKEN_ROLES as readonly unknown[]).includes(token.role) &&
+    typeof token.stablecoin === "boolean" && (token.aliasOf === null || typeof token.aliasOf === "string");
 }
 
 function isDecimal(value: unknown): value is string {

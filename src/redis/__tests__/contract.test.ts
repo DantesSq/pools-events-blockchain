@@ -1,7 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { changesKey, epochKey, headKey, parseChange, parseEpoch, parseHead, parsePool, poolKey, poolMatch } from "../contract";
+import { TOKEN_ROLES } from "@/sources/types";
+import {
+  WIRE_TOKEN_ROLES, changesKey, epochKey, headKey, headMatch, parseChange, parseEpoch, parseHead, parsePool, parseTokenTable, parseTokenTableRev,
+  poolKey, poolMatch, tokensKey, tokensRevKey,
+} from "../contract";
 
 const token = { address: "0x01", decimals: 18, symbol: null };
 const base = { v: 1, chain: "ETH", stream: "v2", id: "0xaa", protocol: "uniswap", token0: token, token1: token, block: 9 };
@@ -21,6 +25,12 @@ describe("dex:v3 contract", () => {
     expect(headKey("ETH", "v2")).toBe("dex:v3:head:ETH:v2");
     expect(poolKey("ETH", "v4:0xma", "0xaa")).toBe("dex:v3:pool:ETH:v4:0xma:0xaa");
     expect(poolMatch("ETH")).toBe("dex:v3:pool:ETH:*");
+    expect(tokensKey("ETH")).toBe("dex:v3:tokens:ETH");
+    expect(tokensRevKey("ETH")).toBe("dex:v3:tokens-rev:ETH");
+    // a scan of the heads would take the table for a stream; one of the pools, for a pool
+    for (const key of [tokensKey("ETH"), tokensRevKey("ETH")]) {
+      for (const pattern of [headMatch("ETH"), poolMatch("ETH")]) expect(new Bun.Glob(pattern).match(key)).toBe(false);
+    }
   });
 
   it("reads each family's record back", () => {
@@ -48,5 +58,26 @@ describe("dex:v3 contract", () => {
     expect(parseChange(JSON.stringify(step))).toEqual(step as never);
     expect(parseChange(JSON.stringify({ v: 1, epoch: 5, seq: 0, kind: "reset" }))).toEqual({ v: 1, epoch: 5, seq: 0, kind: "reset" });
     for (const value of [{ ...step, seq: undefined }, { ...step, changed: undefined }, { ...step, kind: "other" }]) expect(parseChange(JSON.stringify(value))).toBeNull();
+  });
+
+  it("reads a token table and its marker, and refuses a table with one bad entry", () => {
+    const hub = { address: "0x01", role: "hub", stablecoin: true, aliasOf: null };
+    const native = { address: "0x0000000000000000000000000000000000000000", role: "hub", stablecoin: false, aliasOf: "0x02" };
+    const table = { v: 1, epoch: 5, rev: 2, tokens: [native, hub] };
+    expect(parseTokenTable(JSON.stringify(table))).toEqual(table as never);
+    expect(parseTokenTable(JSON.stringify({ ...table, tokens: [] }))).toEqual({ ...table, tokens: [] });
+    const refused: unknown[] = [
+      { ...table, v: 2 }, { ...table, epoch: undefined }, { ...table, rev: undefined }, { ...table, tokens: undefined },
+      { ...table, tokens: [hub, { ...hub, role: "deny" }] }, { ...table, tokens: [{ ...hub, stablecoin: undefined }] },
+      { ...table, tokens: [{ ...hub, aliasOf: undefined }] }, { ...table, tokens: [{ ...hub, address: 1 }] }, { ...table, tokens: [null] },
+    ];
+    for (const value of refused) expect(parseTokenTable(JSON.stringify(value))).toBeNull();
+    expect(parseTokenTable(null)).toBeNull();
+    expect(parseTokenTableRev(JSON.stringify({ v: 1, epoch: 5, rev: 2 }))).toEqual({ v: 1, epoch: 5, rev: 2 });
+    for (const value of [{ v: 2, epoch: 5, rev: 2 }, { v: 1, epoch: 5 }, { v: 1, rev: 2 }]) expect(parseTokenTableRev(JSON.stringify(value))).toBeNull();
+  });
+
+  it("names the whitelist's roles but deny: a denied token has no pools", () => {
+    expect([...WIRE_TOKEN_ROLES]).toEqual(TOKEN_ROLES.filter((role) => role !== "deny"));
   });
 });

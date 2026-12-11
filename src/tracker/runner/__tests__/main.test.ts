@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { toHex } from "viem";
 import { REDIS_SERVER, TestRedis } from "@/redis/__fixtures__/test-redis";
-import { epochKey, headMatch, parseEpoch } from "@/redis/contract";
+import { epochKey, headMatch, parseEpoch, parseTokenTable, tokensKey } from "@/redis/contract";
 import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
 import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
@@ -296,6 +296,11 @@ describe("full runner", () => {
       expect(changes.map(({ seq }) => seq)).toEqual([0, 1, 2, 3]);
       expect(parseEpoch(await redis.get(epochKey("ETH")))?.epoch).toBe(t.report.published.epoch);
       expect(await redis.keys(headMatch("ETH"))).toEqual([]);
+      // the runner hands the publisher its whitelist, and the table outlives the stop as the records do
+      const table = parseTokenTable(await redis.get(tokensKey("ETH")));
+      expect(table).toMatchObject({ epoch: t.report.published.epoch, rev: 1 });
+      expect(table!.tokens.some(({ role }) => role === "hub")).toBe(true);
+      expect(t.report.published.tokens).toEqual({ rev: 1, count: table!.tokens.length });
     } finally { await redis.stop(); }
   });
   it("saves a final checkpoint when a signal stops it", async () => {

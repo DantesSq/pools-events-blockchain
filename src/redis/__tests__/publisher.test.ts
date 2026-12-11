@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
-import { toHex, type Address } from "viem";
+import { toHex, zeroAddress, type Address } from "viem";
 import { swapEvent } from "@/pools/v3/protocols/uniswap/__fixtures__/pool-events";
 import { getSqrtRatioAtTick } from "@/pools/v3/core/tick-math";
 import { discoveryDeployments } from "@/tracker/discovery/targets";
@@ -10,13 +10,16 @@ import type { StateLog } from "@/tracker/state/stream";
 import type { PoolId } from "@/tracker/state/undo-journal";
 import type { TokenMetadata } from "@/tracker/tokens";
 import { createV2Stream, type V2TrackedState } from "@/tracker/v2/state";
-import { record, registryDb, syncLog, token, USDC, WETH } from "@/tracker/v2/__tests__/fixtures/pairs";
+import { DAI, record, registryDb, syncLog, TGT, token, USDC, WETH, whitelist } from "@/tracker/v2/__tests__/fixtures/pairs";
 import { createV3Stream, type V3TrackedState } from "@/tracker/v3/state";
 import { v3Pool } from "@/tracker/v3/__tests__/fixtures/registry";
 import { createV4Stream, type V4TrackedState } from "@/tracker/v4/state";
 import { MANAGER, v4Pool } from "@/tracker/v4/__tests__/fixtures/registry";
 import { REDIS_SERVER, TestRedis } from "../__fixtures__/test-redis";
-import { HEAD_TTL_MS, epochKey, headKey, parseEpoch, parseHead, parsePool, poolKey, type WireHead, type WireV2Pool, type WireV3Pool, type WireV4Pool } from "../contract";
+import {
+  HEAD_TTL_MS, epochKey, headKey, parseEpoch, parseHead, parsePool, parseTokenTable, parseTokenTableRev, poolKey, tokensKey, tokensRevKey,
+  type WireHead, type WireV2Pool, type WireV3Pool, type WireV4Pool,
+} from "../contract";
 import { RedisPublisher } from "../publisher";
 
 const quiet = { info() {}, warn() {}, error() {} };
@@ -40,6 +43,13 @@ function apply(stream: { applyPage: ReturnType<typeof v2Stream>["applyPage"] }, 
   stream.applyPage({ from: header.number, to: header.number, logs }, header, [header]);
 }
 
+/** WETH and USDC hubs, USDC a stablecoin, TGT a target, DAI a connector; address(0) follows WETH */
+function listed() {
+  const made = whitelist([[WETH!, "hub"], [USDC!, "hub"], [TGT!, "target"], [DAI!, "connector"]]);
+  made.tokens.get(USDC!)!.stablecoin = true;
+  return made;
+}
+
 const maybe = REDIS_SERVER ? describe : describe.skip;
 
 maybe("Redis publisher", () => {
@@ -60,6 +70,8 @@ maybe("Redis publisher", () => {
 
   const pool = async <T>(stream: string, id: string) => parsePool(await redis.get(poolKey("ETH", stream, id))) as T | null;
   const head = async (stream: string) => parseHead(await redis.get(headKey("ETH", stream)));
+  const tokenTable = async () => parseTokenTable(await redis.get(tokensKey("ETH")));
+  const tableRev = async () => parseTokenTableRev(await redis.get(tokensRevKey("ETH")));
 
   it("writes an epoch, every priceable pool, one entry naming them and the head", async () => {
     const p = publisher([A, B], { now: () => 5_000 });
@@ -361,6 +373,80 @@ maybe("Redis publisher", () => {
     broken = false;
     expect(await p.publishV2(stream, timed(9))).toEqual({ kind: "published", records: 2, removed: 0 });
     expect(p.status()).toMatchObject({ failures: 1, streams: [{ stream: "v2", pools: 2, block: 9n }] });
+  });
+
+  it("writes the token table it holds with its marker, in one transaction before the epoch's first head", async () => {
+    const p = publisher([A], { now: () => 5_000 });
+    p.holdTokenTable(listed());
+    const commands = await redis.commandsDuring(() => p.publishV2(v2Stream([[A.poolId, reserves(10n)]]), timed(9)));
+    const writes = commands.filter((command) => /^(MULTI|EXEC|SET|MSET)/.test(command) && command !== `SET ${epochKey("ETH")}`);
+    expect(writes.map((command) => command.startsWith("MSET") ? "MSET" : command)).toEqual([
+      "MULTI", "SET dex:v3:tokens:ETH", "SET dex:v3:tokens-rev:ETH", "EXEC",
+      "MULTI", "MSET", "SET dex:v3:head:ETH:v2", "EXEC",
+    ]);
+    expect(await tableRev()).toEqual({ v: 1, epoch: 5_000, rev: 1 });
+    expect(await tokenTable()).toEqual({ v: 1, epoch: 5_000, rev: 1, tokens: [
+      { address: zeroAddress, role: "hub", stablecoin: false, aliasOf: WETH! },
+      { address: WETH!, role: "hub", stablecoin: false, aliasOf: null },
+      { address: USDC!, role: "hub", stablecoin: true, aliasOf: null },
+      { address: TGT!, role: "target", stablecoin: false, aliasOf: null },
+      { address: DAI!, role: "connector", stablecoin: false, aliasOf: null },
+    ] });
+    expect(p.status().tokens).toEqual({ rev: 1, count: 5 });
+  });
+
+  it("writes the table again only when the whitelist changed, a stablecoin flag included", async () => {
+    const p = publisher([A]);
+    const stream = v2Stream([[A.poolId, reserves(10n)]]);
+    p.holdTokenTable(listed());
+    await p.publishV2(stream, timed(9));
+    p.holdTokenTable(listed());
+    expect(await redis.commandsDuring(() => p.publishV2(stream, timed(9)))).not.toContain(`SET ${tokensKey("ETH")}`);
+
+    // the whitelist's own change signal compares roles only
+    const flipped = listed();
+    delete flipped.tokens.get(USDC!)!.stablecoin;
+    p.holdTokenTable(flipped);
+    await p.publishV2(stream, timed(9));
+    expect(await tableRev()).toMatchObject({ rev: 2 });
+    expect((await tokenTable())!.tokens.find(({ address }) => address === USDC)).toMatchObject({ stablecoin: false });
+
+    const changed = listed();
+    changed.tokens.get(TGT!)!.role = "connector";
+    changed.tokens.delete(DAI!);
+    p.holdTokenTable(changed);
+    await p.publishV2(stream, timed(9));
+    expect((await tokenTable())!.rev).toBe(3);
+    expect((await tokenTable())!.tokens.map(({ address, role }) => [address, role])).toEqual([[zeroAddress, "hub"], [WETH, "hub"], [USDC, "hub"], [TGT, "connector"]]);
+  });
+
+  it("clears an earlier epoch's table, writes none while it holds none, and leaves its own on a clean stop", async () => {
+    const first = publisher([A], { now: () => 9_000 });
+    first.holdTokenTable(listed());
+    await first.publishV2(v2Stream([[A.poolId, reserves(10n)]]), timed(9));
+    const second = publisher([A], { now: () => 9_500 });
+    const stream = v2Stream([[A.poolId, reserves(10n)]]);
+    await second.publishV2(stream, timed(9));
+    expect(await redis.get(tokensKey("ETH"))).toBeNull();
+    expect(await redis.get(tokensRevKey("ETH"))).toBeNull();
+    second.holdTokenTable(listed());
+    await second.publishV2(stream, timed(9));
+    expect(await tableRev()).toEqual({ v: 1, epoch: 9_500, rev: 1 });
+    await second.close();
+    expect(await tableRev()).toEqual({ v: 1, epoch: 9_500, rev: 1 });
+    expect(await tokenTable()).not.toBeNull();
+  });
+
+  it("writes the table it holds again under the new epoch it starts after an error", async () => {
+    const p = publisher([A]);
+    const stream = v2Stream([[A.poolId, reserves(10n)]]);
+    p.holdTokenTable(listed());
+    await p.publishV2(stream, timed(9));
+    await redis.ask("FLUSHALL");
+    expect(await p.publishV2(stream, timed(9))).toMatchObject({ kind: "failed" });
+    expect(await p.publishV2(stream, timed(9))).toEqual({ kind: "published", records: 1, removed: 0 });
+    expect(await tableRev()).toEqual({ v: 1, epoch: p.status().epoch!, rev: 1 });
+    expect((await tokenTable())!.tokens).toHaveLength(5);
   });
 
   it("waits between two tries", async () => {
