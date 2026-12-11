@@ -1,6 +1,7 @@
 import type { StreamId, WireHead } from "@/redis/contract";
 import type { NormalizedChain } from "@/types/chains";
 import type { Coverage } from "./coverage";
+import type { WatchedStream } from "./expected";
 import { discoveryFindings, streamFinding, type Finding } from "./findings";
 import type { HeadReader } from "./heads";
 import { Incidents } from "./incidents";
@@ -12,7 +13,7 @@ export type WatchSources = {
 
 export type ChainWatchOptions = {
   chain: NormalizedChain;
-  streams: readonly StreamId[];
+  streams: readonly WatchedStream[];
   /** blocks discovery may stand behind the newest head before it counts as stopped */
   allowedLag: number;
   holdMs: number;
@@ -46,7 +47,8 @@ export class ChainWatch {
   async check(sources: WatchSources, now: number): Promise<string[]> {
     const findings: Finding[] = [];
     try {
-      for (const [stream, head] of await sources.heads.read(this.chain, this.options.streams)) if (head) this.heads.set(stream, head);
+      const ids = this.options.streams.map(({ id }) => id);
+      for (const [stream, head] of await sources.heads.read(this.chain, ids)) if (head) this.heads.set(stream, head);
     } catch (error) {
       this.log.warn(`[watcher] ${this.chain}: Redis not read: ${error instanceof Error ? error.message : String(error)}`);
       findings.push({ subject: "Redis", detail: "not answering" });
@@ -71,9 +73,9 @@ export class ChainWatch {
     return this.incidents.reminder(now);
   }
 
-  /** `ETH: v2 21000000, v3 21000000; discovery at most 33 blocks behind`, then any problem told */
+  /** `ETH: v2 21000000, v3 21000000, v4:uniswap 21000000; discovery at most 33 blocks behind`, then any problem told */
   summary(): string {
-    const streams = this.options.streams.map((stream) => `${stream} ${this.heads.get(stream)?.block ?? "none"}`).join(", ");
+    const streams = this.options.streams.map(({ id, label }) => `${label} ${this.heads.get(id)?.block ?? "none"}`).join(", ");
     const head = this.newestBlock();
     const lag = head === undefined || !this.coverage?.length ? "not known" : `${Math.max(...this.coverage.map(({ coveredTo }) => head - coveredTo))} blocks`;
     return [`${this.chain}: ${streams}; discovery at most ${lag} behind`, ...this.incidents.told().map((line) => `STILL ${line}`)].join("\n");
@@ -81,7 +83,7 @@ export class ChainWatch {
 
   private judge(now: number): Finding[] {
     const { streams, holdMs, startedAt, allowedLag } = this.options;
-    const findings = streams.map((stream) => streamFinding(stream, this.heads.get(stream), now, holdMs, startedAt))
+    const findings = streams.map(({ id, label }) => streamFinding(label, this.heads.get(id), now, holdMs, startedAt))
       .filter((finding) => finding !== undefined);
     const head = this.newestBlock();
     // without a head the streams' own findings tell it

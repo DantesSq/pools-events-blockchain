@@ -6,7 +6,7 @@ import type { Coverage } from "../coverage";
 import type { SendOutcome } from "../telegram";
 import { Watcher } from "../watcher";
 
-const STREAMS = ["v2", "v3", "v4:0xPoolManager"];
+const STREAMS = [{ id: "v2", label: "v2" }, { id: "v3", label: "v3" }, { id: "v4:0xmanager", label: "v4:uniswap" }];
 const CHECK_MS = 15_000;
 const HOLD = 120_000;
 /** 08:00 UTC, an hour before the daily message */
@@ -33,8 +33,8 @@ class World {
       this.block++;
       this.blockTime = Math.floor(now / 1000) - 12;
     }
-    for (const stream of STREAMS) {
-      this.records.set(stream, { v: 1, epoch: 1, stream, block: this.block, hash: "0x01", blockTime: this.blockTime, publishedAt: now, pools: 5 });
+    for (const { id } of STREAMS) {
+      this.records.set(id, { v: 1, epoch: 1, stream: id, block: this.block, hash: "0x01", blockTime: this.blockTime, publishedAt: now, pools: 5 });
     }
   }
 
@@ -102,7 +102,7 @@ describe("the watcher", () => {
     setup.world.advance(setup.now);
     await setup.watcher.tick();
     expect(setup.phone.take()).toEqual([
-      "[dex-v3 watcher] started, alerts after 2m 00s\nETH: v2 1001, v3 1001, v4:0xPoolManager 1001; discovery at most 33 blocks behind",
+      "[dex-v3 watcher] started, alerts after 2m 00s\nETH: v2 1001, v3 1001, v4:uniswap 1001; discovery at most 33 blocks behind",
     ]);
     await setup.run(30 * 60_000);
     expect(setup.phone.take()).toEqual([]);
@@ -121,13 +121,13 @@ describe("the watcher", () => {
       "[dex-v3 ETH]",
       "ALERT v2: nothing published for 2m 00s, last block 1001",
       "ALERT v3: nothing published for 2m 00s, last block 1001",
-      "ALERT v4:0xPoolManager: nothing published for 2m 00s, last block 1001",
+      "ALERT v4:uniswap: nothing published for 2m 00s, last block 1001",
     ].join("\n")]);
     await setup.run(5 * 60_000);
     expect(setup.phone.take()).toEqual([]);
     setup.world.publishing = true;
     await setup.run(CHECK_MS);
-    expect(setup.phone.take()).toEqual([["[dex-v3 ETH]", "OK v2, after 7m 15s", "OK v3, after 7m 15s", "OK v4:0xPoolManager, after 7m 15s"].join("\n")]);
+    expect(setup.phone.take()).toEqual([["[dex-v3 ETH]", "OK v2, after 7m 15s", "OK v3, after 7m 15s", "OK v4:uniswap, after 7m 15s"].join("\n")]);
   });
 
   it("tells a tracker that still publishes while its block does not move", async () => {
@@ -141,11 +141,11 @@ describe("the watcher", () => {
       "[dex-v3 ETH]",
       "ALERT v2: block 1001 is 2m 12s old, no newer one",
       "ALERT v3: block 1001 is 2m 12s old, no newer one",
-      "ALERT v4:0xPoolManager: block 1001 is 2m 12s old, no newer one",
+      "ALERT v4:uniswap: block 1001 is 2m 12s old, no newer one",
     ].join("\n")]);
     setup.world.frozen = false;
     await setup.run(CHECK_MS);
-    expect(setup.phone.take()).toEqual([["[dex-v3 ETH]", "OK v2, after 2m 27s", "OK v3, after 2m 27s", "OK v4:0xPoolManager, after 2m 27s"].join("\n")]);
+    expect(setup.phone.take()).toEqual([["[dex-v3 ETH]", "OK v2, after 2m 27s", "OK v3, after 2m 27s", "OK v4:uniswap, after 2m 27s"].join("\n")]);
   });
 
   it("sends one message per chain with news", async () => {
@@ -154,8 +154,8 @@ describe("the watcher", () => {
     await setup.watcher.tick();
     expect(setup.phone.take()).toEqual([[
       "[dex-v3 watcher] started, alerts after 2m 00s",
-      "ETH: v2 1001, v3 1001, v4:0xPoolManager 1001; discovery at most 33 blocks behind",
-      "BASE: v2 1001, v3 1001, v4:0xPoolManager 1001; discovery at most 33 blocks behind",
+      "ETH: v2 1001, v3 1001, v4:uniswap 1001; discovery at most 33 blocks behind",
+      "BASE: v2 1001, v3 1001, v4:uniswap 1001; discovery at most 33 blocks behind",
     ].join("\n")]);
     setup.world.publishing = false;
     await setup.run(HOLD);
@@ -175,7 +175,7 @@ describe("the watcher", () => {
       "[dex-v3 ETH]",
       "ALERT v2: nothing published for 2m 00s, last block 1001",
       "ALERT v3: nothing published for 2m 00s, last block 1001",
-      "ALERT v4:0xPoolManager: nothing published for 2m 00s, last block 1001",
+      "ALERT v4:uniswap: nothing published for 2m 00s, last block 1001",
     ].join("\n")]);
     await setup.run(CHECK_MS);
     expect(setup.phone.take()).toEqual(["[dex-v3 ETH]\nALERT Redis: not answering"]);
@@ -185,7 +185,7 @@ describe("the watcher", () => {
     setup.world.publishing = true;
     await setup.run(CHECK_MS);
     expect(setup.phone.take()).toEqual([[
-      "[dex-v3 ETH]", "OK Redis, after 12m 15s", "OK v2, after 12m 30s", "OK v3, after 12m 30s", "OK v4:0xPoolManager, after 12m 30s",
+      "[dex-v3 ETH]", "OK Redis, after 12m 15s", "OK v2, after 12m 30s", "OK v3, after 12m 30s", "OK v4:uniswap, after 12m 30s",
     ].join("\n")]);
   });
 
@@ -245,7 +245,7 @@ describe("the watcher", () => {
       "[dex-v3 ETH]",
       "STILL v2: nothing published for 32m 00s, last block 1001",
       "STILL v3: nothing published for 32m 00s, last block 1001",
-      "STILL v4:0xPoolManager: nothing published for 32m 00s, last block 1001",
+      "STILL v4:uniswap: nothing published for 32m 00s, last block 1001",
     ].join("\n")]);
   });
 
@@ -255,7 +255,7 @@ describe("the watcher", () => {
     await setup.run(60 * 60_000 - CHECK_MS);
     expect(setup.phone.take()).toEqual([]);
     await setup.run(CHECK_MS);
-    expect(setup.phone.take()).toEqual(["[dex-v3 watcher] still watching\nETH: v2 1241, v3 1241, v4:0xPoolManager 1241; discovery at most 33 blocks behind"]);
+    expect(setup.phone.take()).toEqual(["[dex-v3 watcher] still watching\nETH: v2 1241, v3 1241, v4:uniswap 1241; discovery at most 33 blocks behind"]);
     await setup.run(23 * 60 * 60_000);
     expect(setup.phone.take()).toEqual([]);
     await setup.run(60 * 60_000);

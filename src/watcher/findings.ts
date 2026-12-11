@@ -1,4 +1,4 @@
-import type { StreamId, WireHead } from "@/redis/contract";
+import type { WireHead } from "@/redis/contract";
 import type { Coverage } from "./coverage";
 import { formatDuration } from "./duration";
 
@@ -14,16 +14,16 @@ export type Finding = { subject: string; detail: string; since?: number };
  * is `holdMs` old: the tracker rewrites a head that does not move every 30 s, so only the block's
  * own time shows a tracker whose view is stuck.
  */
-export function streamFinding(stream: StreamId, last: WireHead | undefined, now: number, holdMs: number, startedAt: number): Finding | undefined {
+export function streamFinding(label: string, last: WireHead | undefined, now: number, holdMs: number, startedAt: number): Finding | undefined {
   const publishedAt = last?.publishedAt ?? startedAt;
   if (now - publishedAt >= holdMs) {
     const block = last ? `, last block ${last.block}` : "";
-    return { subject: stream, detail: `nothing published for ${formatDuration(now - publishedAt)}${block}`, since: publishedAt };
+    return { subject: label, detail: `nothing published for ${formatDuration(now - publishedAt)}${block}`, since: publishedAt };
   }
   if (last?.blockTime === null || last?.blockTime === undefined) return undefined;
   const blockAt = last.blockTime * 1000;
   if (now - blockAt < holdMs) return undefined;
-  return { subject: stream, detail: `block ${last.block} is ${formatDuration(now - blockAt)} old, no newer one`, since: blockAt };
+  return { subject: label, detail: `block ${last.block} is ${formatDuration(now - blockAt)} old, no newer one`, since: blockAt };
 }
 
 /**

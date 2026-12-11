@@ -18,7 +18,7 @@ import { createV2Stream } from "@/tracker/v2/state";
 import { createV3Stream } from "@/tracker/v3/state";
 import { createV4Stream } from "@/tracker/v4/state";
 import { readCoverage } from "../coverage";
-import { expectedStreams } from "../expected";
+import { expectedStreams, uniqueLabels } from "../expected";
 import { HeadReader } from "../heads";
 
 const quiet = { info() {}, warn() {}, error() {} };
@@ -41,7 +41,7 @@ maybe("the head records the watcher reads", () => {
     expect((await publisher.publishV4(createV4Stream({ chain: "ETH", poolManager: v4!.poolManager, reorgDepth: 4, initial }), head)).kind).toBe("published");
 
     const reader = new HeadReader(redis.url);
-    const streams = expectedStreams("ETH");
+    const streams = expectedStreams("ETH").map(({ id }) => id);
     const read = await reader.read("ETH", streams);
     const written = await redis.keys(headMatch("ETH"));
     reader.close();
@@ -61,6 +61,29 @@ maybe("the head records the watcher reads", () => {
     await redis.start();
     expect(await reader.read("ETH", ["v2"])).toEqual(new Map([["v2", null]]));
     reader.close();
+  });
+});
+
+describe("the streams the watcher names", () => {
+  it("name a v4 PoolManager by its protocol, as discovery names its deployments", () => {
+    const [v4] = stateFamilies("ETH", { v4: true, v3: true }).v4;
+    expect(expectedStreams("ETH")).toEqual([
+      { id: "v2", label: "v2" },
+      { id: "v3", label: "v3" },
+      { id: `v4:${v4!.poolManager.toLowerCase()}`, label: "v4:uniswap" },
+    ]);
+  });
+
+  it("keep their ids where two would share a label", () => {
+    expect(uniqueLabels([
+      { id: "v2", label: "v2" },
+      { id: "v4:0xaa", label: "v4:uniswap" },
+      { id: "v4:0xbb", label: "v4:uniswap" },
+    ])).toEqual([
+      { id: "v2", label: "v2" },
+      { id: "v4:0xaa", label: "v4:0xaa" },
+      { id: "v4:0xbb", label: "v4:0xbb" },
+    ]);
   });
 });
 
