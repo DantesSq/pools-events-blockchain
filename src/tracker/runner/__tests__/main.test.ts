@@ -4,12 +4,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { toHex } from "viem";
 import { REDIS_SERVER, TestRedis } from "@/redis/__fixtures__/test-redis";
-import { epochKey, headMatch, parseEpoch, parseTokenTable, tokensKey } from "@/redis/contract";
+import { bansKey, epochKey, headMatch, parseEpoch, parseTokenTable, tokensKey } from "@/redis/contract";
 import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
 import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb } from "../../db/open";
 import { recordCoverage } from "../../db/repositories/coverage";
+import { listPoolBans } from "../../db/repositories/pool-bans";
 import { listTokens } from "../../db/repositories/tokens";
 import { WriterLock } from "../../db/writer-lock";
 import { v4 } from "../../discovery/__tests__/creation-fixtures";
@@ -301,6 +302,34 @@ describe("full runner", () => {
       expect(table).toMatchObject({ epoch: t.report.published.epoch, rev: 1 });
       expect(table!.tokens.some(({ role }) => role === "hub")).toBe(true);
       expect(t.report.published.tokens).toEqual({ rev: 1, count: table!.tokens.length });
+    } finally { await redis.stop(); }
+  });
+  it("with --bans runs on when the ban list cannot be read", async () => {
+    const t = await run([...full, "--bans"]);
+    expect(t.report).toMatchObject({ status: "completed", cycles: 1 });
+    expect(t.stderr).toContain("[whitelist] bans: refresh failed, keeping the last known good set");
+  });
+  it.skipIf(!REDIS_SERVER)("with --bans reads the ban list a consumer left in the dex Redis: its token leaves the table, its pool is stored, and the list outlives the new epoch", async () => {
+    const redis = new TestRedis();
+    await redis.start();
+    try {
+      // ACX is a target of the manual list
+      const acx = "0x44108f0223a3c3028f5fe7aec7f9bb2e66bef82f";
+      const pool = { stream: "v2", id: `0x${"8c".repeat(20)}`, token: acx, reason: "token-refuses-pool", block: 1 };
+      const list = JSON.stringify({ v: 1, complete: true, tokens: [{ address: acx, reason: "refuses-transfers", block: 1 }], pools: [pool] });
+      await redis.ask("SET", bansKey("ETH"), list);
+      const publish = ["ETH", "--publish", "--max-requests=500", "--max-seconds=10"];
+      const off = await run(publish, "SIGTERM-second-cycle", undefined, NO_REDIS, redis.url);
+      expect(parseTokenTable(await redis.get(tokensKey("ETH")))!.tokens.some(({ address }) => address === acx)).toBe(true);
+      const on = await run([...publish, "--bans"], "SIGTERM-second-cycle", off.cwd, NO_REDIS, redis.url);
+      expect(on.code).toBe(143);
+      expect(on.stdout).toContain("[bans] ETH: 1 banned tokens, 1 banned pools");
+      const table = parseTokenTable(await redis.get(tokensKey("ETH")));
+      expect(table).toMatchObject({ epoch: on.report.published.epoch });
+      expect(table!.tokens.some(({ address }) => address === acx)).toBe(false);
+      expect(await redis.get(bansKey("ETH"))).toBe(list);
+      const db = openTrackerDb(join(on.cwd, "data/ETH.db"));
+      try { expect(listPoolBans(db, "ETH")).toEqual([pool] as never); } finally { db.close(); }
     } finally { await redis.stop(); }
   });
   it("saves a final checkpoint when a signal stops it", async () => {

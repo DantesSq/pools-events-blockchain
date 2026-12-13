@@ -66,6 +66,7 @@ describe("migrate", () => {
       "checkpoints",
       "coverage",
       "cursors",
+      "pool_bans",
       "pools",
       "schema_migrations",
       "tokens",
@@ -130,6 +131,20 @@ describe("migrate", () => {
     // the discrepancy check's page and the v2 pair count, as `repositories/pools.ts` asks them
     expect(plan(`SELECT pool_id, created_block FROM pools WHERE ${factory} AND created_block >= 1 AND created_block <= 2`)).toContain("pools_source_block");
     expect(plan(`SELECT COUNT(*) AS n FROM pools WHERE ${factory} AND created_block <= 2`)).toContain("pools_source_block");
+    db.close();
+  });
+
+  it("005 adds the ban list's pools to a database that has data, one row per pool of a stream", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db, MIGRATIONS.filter(({ id }) => id < 5));
+    expect(() => migrateWithConsent(db, { allowed: false })).toThrow("5 (pool-bans)");
+    expect(migrateWithConsent(db, { allowed: true })).toEqual([5]);
+    const insert = (stream: string) => db
+      .query("INSERT INTO pool_bans (chain, stream, pool_id, token, reason, block, note, first_seen) VALUES ('ETH', ?, '0x01', '0x02', 'token-refuses-pool', 1, NULL, 1)")
+      .run(stream);
+    insert("v2");
+    insert("v3");
+    expect(() => insert("v2")).toThrow();
     db.close();
   });
 });

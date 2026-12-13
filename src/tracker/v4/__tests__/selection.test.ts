@@ -117,8 +117,8 @@ async function running(more: ReturnType<typeof wholeBinanceList> = { targets: []
   return { ...s, t, stream, poller, held, registry: new RegistryPools(s.db, { chain: "ETH", family: "v4" }) };
 }
 
-function update(x: Awaited<ReturnType<typeof running>>) {
-  return updateTrackedV4Pools({ registry: x.registry, pool: x.t.pool, deployment, whitelist: x.manager.effective(), stream: x.stream, poller: x.poller });
+function update(x: Awaited<ReturnType<typeof running>>, banned?: ReadonlySet<string>) {
+  return updateTrackedV4Pools({ registry: x.registry, pool: x.t.pool, deployment, whitelist: x.manager.effective(), stream: x.stream, poller: x.poller, banned });
 }
 
 describe("v4 tracking rule", () => {
@@ -130,6 +130,18 @@ describe("v4 tracking rule", () => {
     expect(eligible.get(FEE_UNDER_HALF.poolId)).toMatchObject({ poolId: FEE_UNDER_HALF.poolId, tickSpacing: 200 });
     expect(eligible.has(FEE_HALF.poolId)).toBe(false);
     expect(eligible.has(FEE_98_PERCENT.poolId)).toBe(false);
+  });
+
+  it("leaves out a pool of the ban list, and a running stream evicts it until the ban is lifted (D65)", async () => {
+    const x = await running();
+    const whitelist = x.manager.effective();
+    const banned = new Set<string>([FEE_UNDER_HALF.poolId]);
+    const eligible = selectV4Eligible(listPoolsByTokens(x.db, { chain: "ETH", family: "v4" }, whitelist.tokens.keys()), whitelist, MANAGER, banned);
+    expect([...eligible.keys()].sort()).toEqual(ids(tracked.filter((pool) => pool !== FEE_UNDER_HALF)));
+    await update(x);
+    expect(await update(x, banned)).toMatchObject({ admitted: 0, evicted: 1, eligible: tracked.length - 1 });
+    expect(x.stream.statuses().has(FEE_UNDER_HALF.poolId)).toBe(false);
+    expect(await update(x)).toMatchObject({ admitted: 1, evicted: 0, eligible: tracked.length });
   });
 
   it("takes hooks that never touch the swap or only run beside it, and leaves out those that rewrite its amounts", async () => {

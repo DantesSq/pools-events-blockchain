@@ -45,6 +45,11 @@ describe("eligibility and membership plan", () => {
     expect(eligible.has(record(TGT, SCAM).poolId)).toBe(false);
   });
 
+  it("leaves out a pair of the ban list (D65)", () => {
+    const banned = new Set([record(TGT, WETH).poolId]);
+    expect([...selectEligible(registry, trackedTokens(hubsAndTarget), banned)].sort()).toEqual(ids(record(TGT, USDC), record(WETH, USDC)));
+  });
+
   it("plans admits for new eligible pools and evicts for pools no longer eligible", () => {
     const tracked = new Map<PoolId, TrackedStatus>([["0x01", "synced"], ["0x02", "synced"]]);
     expect(planMembership(tracked, new Set(["0x02", "0x03"]))).toEqual({ admit: ["0x03"], evict: ["0x01"], resync: [] });
@@ -70,8 +75,8 @@ function running() {
     poller: createV2Poller({ pool: t.pool, tracker, config: t.config, stream }) };
 }
 
-function update(x: ReturnType<typeof running>, effective: EffectiveWhitelist = hubsAndTarget) {
-  return updateTrackedPairs({ registry: x.registry, pool: x.t.pool, config: x.t.config, whitelist: effective, stream: x.stream, poller: x.poller });
+function update(x: ReturnType<typeof running>, effective: EffectiveWhitelist = hubsAndTarget, banned?: ReadonlySet<string>) {
+  return updateTrackedPairs({ registry: x.registry, pool: x.t.pool, config: x.t.config, whitelist: effective, stream: x.stream, poller: x.poller, banned });
 }
 
 function tracked(x: ReturnType<typeof running>) {
@@ -89,6 +94,17 @@ describe("updating the tracked pairs of a running stream", () => {
     const withoutTarget = whitelist([[WETH, "hub"], [USDC, "hub"], [DAI, "connector"]]);
     expect(await update(x, withoutTarget)).toEqual({ admitted: 1, resynced: 0, evicted: 2, failed: [], eligible: 2 });
     expect(tracked(x)).toEqual(ids(record(WETH, USDC), record(DAI, USDC)));
+  });
+
+  it("evicts a pair the ban list names, though both its tokens are listed, and admits it again once the ban is lifted (D65)", async () => {
+    const x = running();
+    await x.poller.poll(); await x.poller.poll();
+    await update(x);
+    const banned = new Set([record(TGT, USDC).poolId]);
+    expect(await update(x, hubsAndTarget, banned)).toEqual({ admitted: 0, resynced: 0, evicted: 1, failed: [], eligible: 2 });
+    expect(tracked(x)).toEqual(ids(record(TGT, WETH), record(WETH, USDC)));
+    expect(await update(x, hubsAndTarget, new Set())).toEqual({ admitted: 1, resynced: 0, evicted: 0, failed: [], eligible: 3 });
+    expect(tracked(x)).toEqual(ids(record(TGT, WETH), record(TGT, USDC), record(WETH, USDC)));
   });
 
   it("reports pairs whose reserves could not be read and leaves them out until the next update", async () => {

@@ -83,7 +83,7 @@ function setup(clock = { now: 0 }) {
       connectors,
     ],
   });
-  return { db, manager, connectors, targets, clock };
+  return { db, manager, connectors, targets, clock, listed };
 }
 
 async function refreshAll(manager: WhitelistManager) {
@@ -175,5 +175,26 @@ describe("the auto-connector source", () => {
     s.clock.now = 2 * DAY;
     await refreshAll(s.manager);
     expect(connectorsOf(s.manager)).toEqual([X, V].sort());
+  });
+
+  it("takes no link through a pool of the ban list, on either side of the connector (D65)", async () => {
+    const s = setup();
+    await refreshAll(s.manager);
+    const without = (stream: string, poolId: string) =>
+      listedConnectors(new AutoConnectorSource(s.db, ETHEREUM, s.listed, { pools: (asked) => new Set(asked === stream ? [poolId] : []) }));
+    expect(await without("v2", TX.poolId)).toEqual([V, W].sort());
+    expect(await without("v2", X_WETH.poolId)).toEqual([V, W].sort());
+    expect(await without(`v4:${MANAGER}`, V_ETH.poolId)).toEqual([X, W].sort());
+    // a ban names its stream: the same id on another one is another pool
+    expect(await without("v3", TX.poolId)).toEqual([X, V, W].sort());
+  });
+
+  it("makes no connector of a token the ban list denies (D65)", async () => {
+    const s = setup();
+    await refreshAll(s.manager);
+    const withBans: WhitelistConfig = { ...s.listed, sources: { ...s.listed.sources, bans: { enabled: true, gracePeriodMs: 0, acceptsEmpty: true } } };
+    const bans = createWhitelistManager({ db: s.db, log: quiet, config: withBans, sources: [source("bans", [{ chain: "ETH", address: X, role: "deny" }])] });
+    expect((await bans.refresh("bans")).status).toBe("applied");
+    expect(await listedConnectors(new AutoConnectorSource(s.db, ETHEREUM, withBans))).toEqual([V, W].sort());
   });
 });

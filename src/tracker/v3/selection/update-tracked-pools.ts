@@ -29,10 +29,12 @@ export async function updateTrackedV3Pools(options: {
   stream: V3Stream;
   poller: V3Poller;
   uninitialized: ReadonlySet<PoolId>;
+  /** the ban list's pools of this stream (D65): a tracked one is evicted like one that left the whitelist */
+  banned?: ReadonlySet<string>;
 }): Promise<V3PoolsUpdate> {
-  const { registry, pool, multicall3, whitelist, stream, poller, uninitialized } = options;
+  const { registry, pool, multicall3, whitelist, stream, poller, uninitialized, banned } = options;
 
-  const eligible = selectV3Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.chain);
+  const eligible = selectV3Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.chain, banned);
   const repairs = planRepairs(stream.states(), eligible);
 
   if (repairs.inconsistent.length > 0) stream.markResyncing(repairs.inconsistent);

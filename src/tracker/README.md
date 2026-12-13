@@ -164,6 +164,7 @@ bun --no-env-file src/main.ts ETH --binance-targets --max-requests=2000 --max-se
 bun --no-env-file src/main.ts ETH --cex-targets --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/main.ts ETH --cex-targets --publish --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/main.ts ETH --cex-targets --connectors --publish --max-requests=6000 --max-seconds=3600
+bun --no-env-file src/main.ts ETH --cex-targets --connectors --bans --publish --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/tools/cex-tokens-probe.ts ETH
 bun --no-env-file src/tools/connectors-probe/main.ts ETH --db=<copy of the database> --save=<prices file>
 bun --no-env-file src/tools/census.ts ETH v4 --max-requests=1800 --max-seconds=900
@@ -201,6 +202,22 @@ from the registry alone, with no request: after the other lists before the first
 whose target leaves goes after both grace periods, up to 48 hours. The connectors probe
 (`tools/connectors-probe/`, D58) measures how deep their routes are at one block; it reads untracked
 pools live, paced, and saves as it goes.
+
+`--bans` reads the ban list (D65): one value a consumer keeps at `dex:v3:bans:<CHAIN>` in the dex
+Redis (`DEX_V3_REDIS_URL`), with the tokens whose every transfer reverts and the pools one of whose
+tokens refuses the pool's address. Nobody can trade those, whoever sends, and no pool record shows
+it. `src/redis/contract.ts` gives the format and `parseBanList`, which says why a list is refused.
+- It is read before the first step and then every minute, over a connection of its own. The list is
+  trusted: nothing is checked against the chain.
+- A banned token is denied like one of the manual list, so it has no pools, makes no connector and
+  leaves the token table. A ban on a hub is ignored, with a warning: only the manual list can deny a
+  quote asset.
+- A banned pool is not tracked: a tracked one is evicted at the next step and leaves Redis in that
+  step's `removed`, and it is no link for a connector. Pool bans are stored (`pool_bans`, migration
+  005) and held in memory for selection.
+- Leaving a ban out of the next list lifts it at that read; empty arrays lift them all. A missing or
+  refused list changes nothing, so the stored bans hold through a restart of Redis or the tracker.
+- Without the flag the stored bans are ignored, as any source's rows are.
 
 The full mode tracks v2, v4 and v3 (D44). `--no-v4` and `--no-v3` leave a family out; a family the
 chain registers no deployment of is left out with one log line (`no v4 deployment is registered,

@@ -1,4 +1,6 @@
 import type { ChainConfig } from "@/chains/types";
+import { streamIdOf } from "@/redis/publisher";
+import type { BanList } from "@/sources/bans";
 import type { TrackerDb } from "../../db/open";
 import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockLogs } from "../../logs/block-logs";
@@ -31,6 +33,8 @@ export type V3WorkflowOptions = {
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3">;
   tip?: Pick<TipPools, "pools">;
+  /** the ban list (D65): its pools are asked for on every step, so a ban or its lifting shows on the next one */
+  bans?: Pick<BanList, "pools">;
   blockLogs?: BlockLogs;
   metrics?: StreamMetrics;
 };
@@ -143,9 +147,9 @@ export class V3Workflow {
 
   /** `recheck` reads the pools known to be uninitialized again; otherwise they are left out. */
   private async update(tracked: Tracked, whitelist: EffectiveWhitelist, recheck: boolean): Promise<V3PoolsUpdate> {
-    const { pool, config } = this.options;
+    const { pool, config, bans } = this.options;
     const pools = await updateTrackedV3Pools({ registry: this.registry, pool, multicall3: config.multicall3, whitelist, stream: tracked.stream, poller: tracked.poller,
-      uninitialized: recheck ? new Set() : this.uninitialized });
+      uninitialized: recheck ? new Set() : this.uninitialized, banned: bans?.pools(streamIdOf(tracked.stream.scope)) });
     if (recheck) this.uninitialized = new Set(pools.uninitialized);
     else for (const poolId of pools.uninitialized) this.uninitialized.add(poolId);
     return pools;

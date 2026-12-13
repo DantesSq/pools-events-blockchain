@@ -27,6 +27,12 @@
  * table, or one of another epoch, means the roles are not known yet, not that there are no hubs. For
  * up to one cycle after the whitelist changed, a pool may name a token the table does not list yet,
  * or no longer lists: such a token is unknown.
+ *
+ * The BAN LIST (`bansKey`) is the one key a consumer writes and the tracker reads: tokens and pools
+ * nobody can trade, whoever sends, for a reason no record shows. One writer per chain, which writes
+ * the whole list every time. A missing key is no news, not an empty list: to lift every ban, write
+ * empty arrays. A banned token leaves the token table and a banned pool its stream, as any pool the
+ * tracker stops following does; a ban on a hub is ignored.
  */
 
 export const PREFIX = "dex:v3";
@@ -47,6 +53,8 @@ export const poolMatch = (chain: string) => `${PREFIX}:pool:${chain}:*`;
 /** outside `head:` and `pool:`, so no scan of the streams or the pools meets them */
 export const tokensKey = (chain: string) => `${PREFIX}:tokens:${chain}`;
 export const tokensRevKey = (chain: string) => `${PREFIX}:tokens-rev:${chain}`;
+/** a consumer's to write: the tracker reads it and never deletes it, a new epoch included */
+export const bansKey = (chain: string) => `${PREFIX}:bans:${chain}`;
 /** the one field of a changes entry */
 export const CHANGES_FIELD = "d";
 
@@ -154,6 +162,40 @@ export type WireTokenTable = { v: number; epoch: number; rev: number; tokens: Wi
 /** written with the table, in one transaction, and small enough to read with the heads */
 export type WireTokenTableRev = { v: number; epoch: number; rev: number };
 
+/** every transfer of the token reverts, whoever sends it */
+export const TOKEN_BAN_REASONS = ["refuses-transfers"] as const;
+export type TokenBanReason = (typeof TOKEN_BAN_REASONS)[number];
+/** `token` refuses transfers to or from the pool's own address, as a blacklist does */
+export const POOL_BAN_REASONS = ["token-refuses-pool"] as const;
+export type PoolBanReason = (typeof POOL_BAN_REASONS)[number];
+/** a longer list is a writer gone wrong, and is refused whole */
+export const MAX_TOKEN_BANS = 100;
+export const MAX_POOL_BANS = 1_000;
+
+export type WireTokenBan = {
+  /** lowercase; never the native currency */
+  address: string;
+  reason: TokenBanReason;
+  /** the block the writer checked this at */
+  block: number;
+  /** the evidence, in the writer's words */
+  note?: string;
+};
+
+export type WirePoolBan = {
+  stream: StreamId;
+  /** as in `poolKey` */
+  id: string;
+  /** lowercase: the token of the pool that refuses */
+  token: string;
+  reason: PoolBanReason;
+  block: number;
+  note?: string;
+};
+
+/** `complete` is the writer's word that these are all its bans, not the ones that changed */
+export type WireBanList = { v: number; complete: true; tokens: WireTokenBan[]; pools: WirePoolBan[] };
+
 export type WireChange =
   | { v: number; epoch: number; seq: number; kind: "reset" }
   | { v: number; epoch: number; seq: number; kind: "step"; stream: StreamId; block: number; changed: string[]; removed: string[] };
@@ -204,6 +246,29 @@ export function parseTokenTableRev(json: string | null): WireTokenTableRev | nul
   return typeof value?.epoch === "number" && typeof value.rev === "number" ? (value as WireTokenTableRev) : null;
 }
 
+/**
+ * The list, or why it is refused, in words its writer can act on: a writer checks its own value with
+ * this before it writes. One bad entry refuses the list, as for the token table.
+ */
+export function parseBanList(json: string | null): { list: WireBanList } | { problem: string } {
+  const value = parseVersioned(json);
+  if (!value) return { problem: "no value, not JSON, or another contract version" };
+  if (value.complete !== true) return { problem: "`complete` is not true" };
+  if (!Array.isArray(value.tokens) || !Array.isArray(value.pools)) return { problem: "`tokens` and `pools` must both be arrays" };
+  if (value.tokens.length > MAX_TOKEN_BANS) return { problem: `${value.tokens.length} token bans, more than ${MAX_TOKEN_BANS}` };
+  if (value.pools.length > MAX_POOL_BANS) return { problem: `${value.pools.length} pool bans, more than ${MAX_POOL_BANS}` };
+  const seen = new Set<string>();
+  for (const ban of value.tokens) {
+    const problem = tokenBanProblem(ban) ?? repeatProblem(seen, ban.address);
+    if (problem) return { problem };
+  }
+  for (const ban of value.pools) {
+    const problem = poolBanProblem(ban) ?? repeatProblem(seen, `${ban.stream}:${ban.id}`);
+    if (problem) return { problem };
+  }
+  return { list: value as WireBanList };
+}
+
 /** `any`: the parsers above decide what the value is */
 function parseVersioned(json: string | null): any {
   if (json === null) return null;
@@ -224,6 +289,45 @@ function isListedToken(value: unknown): value is WireListedToken {
   const token = value as Partial<WireListedToken> | null | undefined;
   return typeof token?.address === "string" && (WIRE_TOKEN_ROLES as readonly unknown[]).includes(token.role) &&
     typeof token.stablecoin === "boolean" && (token.aliasOf === null || typeof token.aliasOf === "string");
+}
+
+const LOWERCASE_ADDRESS = /^0x[0-9a-f]{40}$/;
+const V4_STREAM = /^v4:0x[0-9a-f]{40}$/;
+const V4_POOL_ID = /^0x[0-9a-f]{64}$/;
+const NATIVE_CURRENCY = "0x0000000000000000000000000000000000000000";
+
+function tokenBanProblem(value: unknown): string | null {
+  const ban = value as Partial<WireTokenBan> | null | undefined;
+  if (typeof ban?.address !== "string" || !LOWERCASE_ADDRESS.test(ban.address)) return `a token ban without a lowercase address: ${shown(value)}`;
+  if (ban.address === NATIVE_CURRENCY) return "the native currency cannot be banned";
+  if (!(TOKEN_BAN_REASONS as readonly unknown[]).includes(ban.reason)) return `token ${ban.address}: unknown reason ${shown(ban.reason)}`;
+  return evidenceProblem(ban, `token ${ban.address}`);
+}
+
+function poolBanProblem(value: unknown): string | null {
+  const ban = value as Partial<WirePoolBan> | null | undefined;
+  if (typeof ban?.stream !== "string" || typeof ban.id !== "string") return `a pool ban without a stream and an id: ${shown(value)}`;
+  const idOfStream = ban.stream === "v2" || ban.stream === "v3" ? LOWERCASE_ADDRESS : V4_STREAM.test(ban.stream) ? V4_POOL_ID : null;
+  if (!idOfStream) return `pool ${ban.id}: unknown stream ${ban.stream}`;
+  if (!idOfStream.test(ban.id)) return `not a lowercase pool id of ${ban.stream}: ${ban.id}`;
+  if (typeof ban.token !== "string" || !LOWERCASE_ADDRESS.test(ban.token) || ban.token === NATIVE_CURRENCY) return `pool ${ban.id}: no lowercase token that refuses it`;
+  if (!(POOL_BAN_REASONS as readonly unknown[]).includes(ban.reason)) return `pool ${ban.id}: unknown reason ${shown(ban.reason)}`;
+  return evidenceProblem(ban, `pool ${ban.id}`);
+}
+
+function evidenceProblem(ban: { block?: unknown; note?: unknown }, name: string): string | null {
+  if (!Number.isSafeInteger(ban.block) || (ban.block as number) < 0) return `${name}: \`block\` is not a block number`;
+  return ban.note === undefined || typeof ban.note === "string" ? null : `${name}: \`note\` is not text`;
+}
+
+function repeatProblem(seen: Set<string>, name: string): string | null {
+  if (seen.has(name)) return `banned twice: ${name}`;
+  seen.add(name);
+  return null;
+}
+
+function shown(value: unknown): string {
+  return String(JSON.stringify(value)).slice(0, 80);
 }
 
 function isDecimal(value: unknown): value is string {

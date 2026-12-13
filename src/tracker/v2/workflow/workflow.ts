@@ -1,4 +1,6 @@
 import type { ChainConfig } from "@/chains/types";
+import { streamIdOf } from "@/redis/publisher";
+import type { BanList } from "@/sources/bans";
 import type { TrackerDb } from "../../db/open";
 import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockLogs } from "../../logs/block-logs";
@@ -31,6 +33,8 @@ export type V2WorkflowOptions = {
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "multicall3" | "checkpointIntervalBlocks">;
   tip?: Pick<TipPools, "pools">;
+  /** the ban list (D65): its pairs are asked for on every step, so a ban or its lifting shows on the next one */
+  bans?: Pick<BanList, "pools">;
   blockLogs?: BlockLogs;
   metrics?: StreamMetrics;
 };
@@ -94,8 +98,8 @@ export class V2Workflow {
     }
     if (poll.kind !== "processed") return { kind: "polled", poll };
 
-    const { pool, config } = this.options;
-    const pairs = await updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream: tracked.stream, poller: tracked.poller });
+    const { pool, config, bans } = this.options;
+    const pairs = await updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream: tracked.stream, poller: tracked.poller, banned: bans?.pools(streamIdOf(tracked.stream.scope)) });
     const due = isCheckpointDue(this.lastSaved, tracked.stream.cursor(), this.checkpointEvery);
     return { kind: "polled", poll, pairs, checkpoint: due ? this.save(tracked.stream) : undefined };
   }
@@ -111,10 +115,10 @@ export class V2Workflow {
   }
 
   private async snapshot(head: Readonly<BlockRef>, whitelist: EffectiveWhitelist, reason: Start | "gap"): Promise<V2StepResult> {
-    const { pool, config } = this.options;
+    const { pool, config, bans } = this.options;
     const next = this.track(createV2Stream({ chain: config.chain, reorgDepth: config.reorgDepth, initial: { cursor: head, states: new Map() } }));
     // Installed only after its pinned read succeeds: a failure keeps the previous stream, and the next step retries at a newer head.
-    const pairs = await updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream: next.stream, poller: next.poller });
+    const pairs = await updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream: next.stream, poller: next.poller, banned: bans?.pools(streamIdOf(next.stream.scope)) });
     this.tracked = next;
     return { kind: "snapshotted", reason, cursor: next.stream.cursor(), pairs, checkpoint: this.save(next.stream) };
   }

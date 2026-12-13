@@ -40,10 +40,11 @@ function setup(options: { interval?: number; threshold?: number } = {}) {
 }
 
 /** one tracker process: its own head journal and workflow, over the shared chain and database */
-function start(x: ReturnType<typeof setup>, held: RegistryRecord[] = []) {
+function start(x: ReturnType<typeof setup>, held: RegistryRecord[] = [], banned: Set<string> = new Set()) {
   const tracker = new HeadTracker({ pool: x.pool, config: x.config });
   const tip = { pools: (family: RegistryRecord["family"]) => held.filter((entry) => entry.family === family) };
-  return { tracker, workflow: new V2Workflow({ db: x.db, pool: x.pool, tracker, config: x.config, tip }) };
+  const bans = { pools: (stream: string) => (stream === "v2" ? banned : new Set<string>()) };
+  return { tracker, workflow: new V2Workflow({ db: x.db, pool: x.pool, tracker, config: x.config, tip, bans }) };
 }
 
 async function cycle(run: ReturnType<typeof start>, effective: EffectiveWhitelist = hubsAndTarget) {
@@ -97,6 +98,24 @@ describe("v2 workflow", () => {
     x.setAll(branch(16));
     expect(await cycle(restarted, withDai)).toMatchObject({ kind: "polled", pairs: { admitted: 0, evicted: 0 } });
     expect(restarted.workflow.stream!.getState(fresh.poolId)).toEqual({ reserve0: 3n, reserve1: 4n, blockNumber: 13n });
+  });
+
+  it("leaves a banned pair out of its snapshot, evicts one banned later on the next step, and reads it again once the ban is lifted (D65)", async () => {
+    const x = setup();
+    const banned = new Set<string>([tgtUsdc]);
+    const run = start(x, [], banned);
+    expect(await cycle(run)).toMatchObject({ kind: "snapshotted", pairs: { admitted: 2, eligible: 2 } });
+    expect(run.workflow.stream!.getState(tgtUsdc)).toBeUndefined();
+
+    banned.add(tgtWeth);
+    x.setAll(branch(13));
+    expect(await cycle(run)).toMatchObject({ kind: "polled", pairs: { admitted: 0, evicted: 1, eligible: 1 } });
+    expect(run.workflow.stream!.getState(tgtWeth)).toBeUndefined();
+
+    banned.clear();
+    x.setAll(branch(14));
+    expect(await cycle(run)).toMatchObject({ kind: "polled", pairs: { admitted: 2, evicted: 0, eligible: 3 } });
+    expect(run.workflow.stream!.getState(tgtUsdc)).toEqual({ reserve0: 1n, reserve1: 2n, blockNumber: 14n });
   });
 
   it("restarts from its newest canonical checkpoint and replays Sync after it, reading no reserves", async () => {

@@ -19,7 +19,8 @@ import type { NormalizedChain } from "@/types/chains";
  * this list that any of them assigns, so a Binance-listed token that is also a manual hub is a hub,
  * and a denied token is denied no matter who else lists it.
  *
- *  - `deny`      never tracked, never a connector. Manual source only.
+ *  - `deny`      never tracked, never a connector. The manual source, and the ban list (D65), whose
+ *                deny never removes a hub.
  *  - `hub`       quote asset. Designated in the manual source only. NEVER EXPANDS: a hub does not
  *                pull in its pools — WETH alone would drag in hundreds of thousands.
  *  - `target`    a token we want prices for. Any source may list one.
@@ -32,6 +33,7 @@ export const MANUAL_SOURCE_ID = "manual";
 export const BINANCE_SOURCE_ID = "binance";
 export const CEX_SOURCE_ID = "cex";
 export const AUTO_CONNECTOR_SOURCE_ID = "auto-connector";
+export const BANS_SOURCE_ID = "bans";
 
 export interface TokenEntry {
   chain: NormalizedChain;

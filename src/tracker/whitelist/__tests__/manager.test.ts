@@ -236,6 +236,99 @@ describe("a bad refresh changes nothing", () => {
   });
 });
 
+describe("the ban list (D65)", () => {
+  /** the manual list with a hub, the wrapped native hub and a target; binance with two targets; the bans source as the runner sets it */
+  async function banned() {
+    const db = openTrackerDb(":memory:");
+    migrate(db);
+    const [manual, binance, bans] = [fakeSource("manual"), fakeSource("binance"), fakeSource("bans")];
+    const warnings: string[] = [];
+    const clock = { now: 1_000_000 };
+    const manager = createWhitelistManager({
+      db,
+      config: {
+        chain: "ETH", wrappedNative: WRAPPED, gracePeriodMs: 24 * HOUR, massRemovalThreshold: 0.3,
+        sources: { manual: { enabled: true }, binance: { enabled: true }, bans: { enabled: true, massRemovalThreshold: 1, gracePeriodMs: 0, acceptsEmpty: true } },
+      },
+      sources: [manual.source, binance.source, bans.source],
+      now: () => clock.now,
+      log: { ...quiet, warn: (message: string) => warnings.push(message) },
+    });
+    manual.returns([A, "hub"], [WRAPPED, "hub"], [B]);
+    binance.returns([C], [D]);
+    await manager.refresh("manual");
+    await manager.refresh("binance");
+    const roles = () => Object.fromEntries([...manager.effective().tokens].map(([address, t]) => [address, t.role]));
+    return { manager, manual, binance, bans, warnings, roles, clock };
+  }
+
+  it("denies a target, whoever lists it, and a manual one too", async () => {
+    const t = await banned();
+    t.bans.returns([C, "deny"], [B, "deny"]);
+    expect((await t.manager.refresh("bans")).status).toBe("applied");
+    expect(t.roles()).toEqual({ [A]: "hub", [WRAPPED]: "hub", [NATIVE_CURRENCY]: "hub", [D]: "target" });
+    expect([...t.manager.effective().denied].sort()).toEqual([B, C]);
+  });
+
+  it("makes no hub and no connector: either refuses the list", async () => {
+    const t = await banned();
+    for (const role of ["hub", "connector"] as const) {
+      t.bans.returns([C, role]);
+      expect((await t.manager.refresh("bans")).status).toBe("malformed");
+    }
+    expect(t.roles()[C]).toBe("target");
+  });
+
+  it("never takes a hub, the wrapped native one included, and says so", async () => {
+    const t = await banned();
+    t.bans.returns([A, "deny"], [WRAPPED, "deny"], [C, "deny"]);
+    await t.manager.refresh("bans");
+    expect(t.roles()).toEqual({ [A]: "hub", [WRAPPED]: "hub", [NATIVE_CURRENCY]: "hub", [B]: "target", [D]: "target" });
+    expect([...t.manager.effective().denied]).toEqual([C]);
+    expect(t.warnings).toEqual([expect.stringContaining(`a hub cannot be banned, ignored for ${A}, ${WRAPPED}`)]);
+  });
+
+  it("leaves the manual list able to deny a hub", async () => {
+    const t = await banned();
+    t.bans.returns([A, "deny"]);
+    await t.manager.refresh("bans");
+    t.manual.returns([A, "hub"], [A, "deny"], [WRAPPED, "hub"], [B]);
+    await t.manager.refresh("manual");
+    expect(t.roles()[A]).toBeUndefined();
+    expect(t.manager.effective().denied.has(A)).toBe(true);
+  });
+
+  it("lifts a ban at the next list without it, with no grace period", async () => {
+    const t = await banned();
+    t.bans.returns([C, "deny"], [D, "deny"]);
+    await t.manager.refresh("bans");
+    t.bans.returns([D, "deny"]);
+    expect((await t.manager.refresh("bans")).status).toBe("applied");
+    expect(t.roles()[C]).toBe("target");
+    expect(t.roles()[D]).toBeUndefined();
+  });
+
+  it("lifts every ban with an empty list, and keeps them when the list cannot be read", async () => {
+    const t = await banned();
+    t.bans.returns([C, "deny"], [D, "deny"]);
+    await t.manager.refresh("bans");
+    t.bans.fails();
+    expect((await t.manager.refresh("bans")).status).toBe("failed");
+    expect([...t.manager.effective().denied].sort()).toEqual([C, D]);
+    t.bans.returns();
+    expect((await t.manager.refresh("bans")).status).toBe("applied");
+    expect(t.manager.effective().denied.size).toBe(0);
+    expect(t.roles()).toMatchObject({ [C]: "target", [D]: "target" });
+  });
+
+  it("still ignores another source's empty list", async () => {
+    const t = await banned();
+    t.binance.returns();
+    expect((await t.manager.refresh("binance")).status).toBe("empty");
+    expect(t.roles()).toMatchObject({ [C]: "target", [D]: "target" });
+  });
+});
+
 describe("chain filter", () => {
   it("keeps this chain's entries from an all-networks payload and drops the rest silently", async () => {
     const t = setup();

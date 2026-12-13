@@ -3,6 +3,7 @@ import { INIT } from "./migrations/001-init";
 import { CHECKPOINT_HISTORY } from "./migrations/002-checkpoint-history";
 import { STREAM_CHECKPOINTS } from "./migrations/003-stream-checkpoints";
 import { POOLS_CREATED_BLOCK } from "./migrations/004-pools-created-block";
+import { POOL_BANS } from "./migrations/005-pool-bans";
 
 /**
  * Forward-only migrations. Each runs in its own transaction together with the row that records
@@ -19,7 +20,7 @@ export interface Migration {
   sql: string;
 }
 
-export const MIGRATIONS: readonly Migration[] = [INIT, CHECKPOINT_HISTORY, STREAM_CHECKPOINTS, POOLS_CREATED_BLOCK];
+export const MIGRATIONS: readonly Migration[] = [INIT, CHECKPOINT_HISTORY, STREAM_CHECKPOINTS, POOLS_CREATED_BLOCK, POOL_BANS];
 
 function appliedIds(db: TrackerDb): Set<number> {
   db.exec(`

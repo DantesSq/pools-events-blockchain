@@ -90,9 +90,9 @@ async function running() {
   return { ...s, t, stream, poller, held, registry: new RegistryPools(s.db, { chain: "ETH", family: "v3" }) };
 }
 
-function update(x: Awaited<ReturnType<typeof running>>, uninitialized: ReadonlySet<PoolId> = new Set()) {
+function update(x: Awaited<ReturnType<typeof running>>, uninitialized: ReadonlySet<PoolId> = new Set(), banned?: ReadonlySet<string>) {
   return updateTrackedV3Pools({ registry: x.registry, pool: x.t.pool, multicall3: MULTICALL3, whitelist: x.manager.effective(),
-    stream: x.stream, poller: x.poller, uninitialized });
+    stream: x.stream, poller: x.poller, uninitialized, banned });
 }
 
 describe("v3 tracking rule", () => {
@@ -118,6 +118,18 @@ describe("v3 tracking rule", () => {
     const eligible = eligibleOf(await setup());
     expect(eligible.get(FEE_UNDER_HALF.poolId)).toMatchObject({ fee: 499_999 });
     expect(eligible.has(FEE_HALF.poolId)).toBe(false);
+  });
+
+  it("leaves out a pool of the ban list, and a running stream evicts it until the ban is lifted (D65)", async () => {
+    const x = await running();
+    const whitelist = x.manager.effective();
+    const banned = new Set<string>([TARGET_USDC.poolId]);
+    const eligible = selectV3Eligible(listPoolsByTokens(x.db, { chain: "ETH", family: "v3" }, whitelist.tokens.keys()), whitelist, "ETH", banned);
+    expect([...eligible.keys()].sort()).toEqual(ids(tracked.filter((pool) => pool !== TARGET_USDC)));
+    await update(x);
+    expect(await update(x, new Set(), banned)).toMatchObject({ admitted: 0, evicted: 1, eligible: tracked.length - 1 });
+    expect(x.stream.statuses().has(TARGET_USDC.poolId)).toBe(false);
+    expect(await update(x)).toMatchObject({ admitted: 1, evicted: 0, eligible: tracked.length });
   });
 
   it("gives each pool the band of its pair", async () => {

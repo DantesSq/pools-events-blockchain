@@ -3,9 +3,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { TOKEN_ROLES } from "@/sources/types";
 import {
-  WIRE_TOKEN_ROLES, changesKey, epochKey, headKey, headMatch, parseChange, parseEpoch, parseHead, parsePool, parseTokenTable, parseTokenTableRev,
-  poolKey, poolMatch, tokensKey, tokensRevKey,
+  MAX_POOL_BANS, MAX_TOKEN_BANS, WIRE_TOKEN_ROLES, bansKey, changesKey, epochKey, headKey, headMatch, parseBanList, parseChange, parseEpoch, parseHead,
+  parsePool, parseTokenTable, parseTokenTableRev, poolKey, poolMatch, tokensKey, tokensRevKey,
 } from "../contract";
+
+const TOKEN = `0x${"ab".repeat(20)}`;
+const tokenBan = { address: TOKEN, reason: "refuses-transfers", block: 26_610_649, note: "transfer(0) reverts for every sender" };
+const v2Ban = { stream: "v2", id: `0x${"8c".repeat(20)}`, token: `0x${"a0".repeat(20)}`, reason: "token-refuses-pool", block: 26_610_649, note: "isBlacklisted(pair)" };
+const v4Ban = { ...v2Ban, stream: `v4:0x${"44".repeat(20)}`, id: `0x${"1b".repeat(32)}` };
+const banList = { v: 1, complete: true, tokens: [tokenBan], pools: [v2Ban, v4Ban] };
 
 const token = { address: "0x01", decimals: 18, symbol: null };
 const base = { v: 1, chain: "ETH", stream: "v2", id: "0xaa", protocol: "uniswap", token0: token, token1: token, block: 9 };
@@ -79,5 +85,56 @@ describe("dex:v3 contract", () => {
 
   it("names the whitelist's roles but deny: a denied token has no pools", () => {
     expect([...WIRE_TOKEN_ROLES]).toEqual(TOKEN_ROLES.filter((role) => role !== "deny"));
+  });
+
+  it("names the ban list's key outside the keys a new epoch deletes", () => {
+    expect(bansKey("ETH")).toBe("dex:v3:bans:ETH");
+    for (const pattern of [headMatch("ETH"), poolMatch("ETH")]) expect(new Bun.Glob(pattern).match(bansKey("ETH"))).toBe(false);
+    for (const key of [tokensKey("ETH"), tokensRevKey("ETH"), epochKey("ETH"), changesKey("ETH")]) expect(bansKey("ETH")).not.toBe(key);
+  });
+
+  it("reads a ban list, an empty one included", () => {
+    expect(parseBanList(JSON.stringify(banList))).toEqual({ list: banList } as never);
+    const none = { v: 1, complete: true, tokens: [], pools: [] };
+    expect(parseBanList(JSON.stringify(none))).toEqual({ list: none } as never);
+    const noNotes = { ...banList, tokens: [{ ...tokenBan, note: undefined }], pools: [{ ...v2Ban, note: undefined }] };
+    expect("list" in parseBanList(JSON.stringify(noNotes))).toBe(true);
+  });
+
+  it("refuses a whole ban list for one bad entry, and says why", () => {
+    const refused: [unknown, string][] = [
+      [{ ...banList, v: 2 }, "contract version"],
+      [{ ...banList, complete: false }, "complete"],
+      [{ ...banList, complete: undefined }, "complete"],
+      [{ ...banList, pools: undefined }, "arrays"],
+      [{ ...banList, tokens: [tokenBan, null] }, "lowercase address"],
+      [{ ...banList, tokens: [{ ...tokenBan, address: TOKEN.toUpperCase() }] }, "lowercase address"],
+      [{ ...banList, tokens: [{ ...tokenBan, address: "0x0000000000000000000000000000000000000000" }] }, "native currency"],
+      [{ ...banList, tokens: [{ ...tokenBan, reason: "disliked" }] }, "unknown reason"],
+      [{ ...banList, tokens: [{ ...tokenBan, block: -1 }] }, "block"],
+      [{ ...banList, tokens: [{ ...tokenBan, block: "9" }] }, "block"],
+      [{ ...banList, tokens: [{ ...tokenBan, note: 5 }] }, "note"],
+      [{ ...banList, tokens: [tokenBan, tokenBan] }, "banned twice"],
+      [{ ...banList, pools: [{ ...v2Ban, stream: "v5" }] }, "unknown stream"],
+      [{ ...banList, pools: [{ ...v2Ban, stream: "v4:0xma" }] }, "unknown stream"],
+      [{ ...banList, pools: [{ ...v2Ban, id: v4Ban.id }] }, "pool id of v2"],
+      [{ ...banList, pools: [{ ...v4Ban, id: v2Ban.id }] }, "pool id of v4"],
+      [{ ...banList, pools: [{ ...v2Ban, id: v2Ban.id.toUpperCase() }] }, "pool id of v2"],
+      [{ ...banList, pools: [{ ...v2Ban, token: undefined }] }, "token that refuses"],
+      [{ ...banList, pools: [{ ...v2Ban, token: "0x0000000000000000000000000000000000000000" }] }, "token that refuses"],
+      [{ ...banList, pools: [{ ...v2Ban, reason: "refuses-transfers" }] }, "unknown reason"],
+      [{ ...banList, pools: [{ ...v2Ban, block: 1.5 }] }, "block"],
+      [{ ...banList, pools: [v2Ban, v2Ban] }, "banned twice"],
+      [{ ...banList, tokens: Array.from({ length: MAX_TOKEN_BANS + 1 }, (_, i) => ({ ...tokenBan, address: `0x${i.toString(16).padStart(40, "0")}` })) }, "token bans"],
+      [{ ...banList, pools: Array.from({ length: MAX_POOL_BANS + 1 }, (_, i) => ({ ...v2Ban, id: `0x${i.toString(16).padStart(40, "0")}` })) }, "pool bans"],
+    ];
+    for (const [value, why] of refused) expect(parseBanList(JSON.stringify(value))).toEqual({ problem: expect.stringContaining(why) });
+    expect(parseBanList(null)).toEqual({ problem: expect.any(String) });
+    expect(parseBanList("{")).toEqual({ problem: expect.any(String) });
+  });
+
+  it("takes the same pool id on two streams as two bans", () => {
+    const v3Ban = { ...v2Ban, stream: "v3" };
+    expect("list" in parseBanList(JSON.stringify({ ...banList, pools: [v2Ban, v3Ban] }))).toBe(true);
   });
 });

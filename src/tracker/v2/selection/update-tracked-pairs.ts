@@ -22,11 +22,13 @@ export async function updateTrackedPairs(options: {
   whitelist: EffectiveWhitelist;
   stream: V2Stream;
   poller: V2Poller;
+  /** the ban list's pairs (D65): a tracked one is evicted like one that left the whitelist */
+  banned?: ReadonlySet<string>;
 }): Promise<MembershipUpdate> {
-  const { registry, pool, config, whitelist, stream, poller } = options;
+  const { registry, pool, config, whitelist, stream, poller, banned } = options;
 
   const tokens = trackedTokens(whitelist);
-  const eligible = selectEligible(registry.byTokens(tokens), tokens);
+  const eligible = selectEligible(registry.byTokens(tokens), tokens, banned);
   const plan = planMembership(stream.statuses(), eligible);
 
   const { evicted } = stream.evict(plan.evict);

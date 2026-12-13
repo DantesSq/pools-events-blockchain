@@ -1,5 +1,7 @@
 import type { ChainConfig } from "@/chains/types";
 import type { V4Deployment } from "@/pools/v4/core/types";
+import { streamIdOf } from "@/redis/publisher";
+import type { BanList } from "@/sources/bans";
 import type { TrackerDb } from "../../db/open";
 import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockLogs } from "../../logs/block-logs";
@@ -32,6 +34,8 @@ export type V4WorkflowOptions = {
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks">;
   deployment: Pick<V4Deployment, "poolManager" | "stateView" | "multicall3">;
   tip?: Pick<TipPools, "pools">;
+  /** the ban list (D65): its pools are asked for on every step, so a ban or its lifting shows on the next one */
+  bans?: Pick<BanList, "pools">;
   blockLogs?: BlockLogs;
   metrics?: StreamMetrics;
 };
@@ -139,8 +143,10 @@ export class V4Workflow {
   }
 
   private update(tracked: Tracked, whitelist: EffectiveWhitelist): Promise<V4PoolsUpdate> {
-    const { pool, deployment } = this.options;
-    return updateTrackedV4Pools({ registry: this.registry, pool, deployment, whitelist, stream: tracked.stream, poller: tracked.poller });
+    const { pool, deployment, bans } = this.options;
+    // the ban list names a stream as the Redis contract does
+    const banned = bans?.pools(streamIdOf(tracked.stream.scope));
+    return updateTrackedV4Pools({ registry: this.registry, pool, deployment, whitelist, stream: tracked.stream, poller: tracked.poller, banned });
   }
 
   private save(stream: V4Stream): Readonly<BlockRef> {

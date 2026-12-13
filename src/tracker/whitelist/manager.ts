@@ -5,6 +5,7 @@ import type { TrackerDb } from "../db/open";
 import { applySourceRefresh, listWhitelistRows } from "../db/repositories/whitelist";
 import {
   AUTO_CONNECTOR_SOURCE_ID,
+  BANS_SOURCE_ID,
   MANUAL_SOURCE_ID,
   TOKEN_ROLES,
   type TokenEntry,
@@ -20,7 +21,9 @@ import {
  * with the last known good set even when every external API is down; sources only ever refresh it
  * in the background. Every rule below exists so that a bad refresh degrades to "nothing changed":
  *
- *  - failed (fetch threw), EMPTY, or MALFORMED  → nothing is applied
+ *  - failed (fetch threw), EMPTY, or MALFORMED  → nothing is applied (a source set to accept an
+ *                                                 empty set aside: the ban list, which throws
+ *                                                 when it has no answer)
  *  - would remove more than a configured share  → HELD, logged loudly, nothing is applied
  *  - token missing from a good refresh          → stays active through the grace period, and is
  *                                                 demoted only by a LATER good refresh
@@ -39,7 +42,16 @@ export interface WhitelistConfig {
   /** 0..1 — a refresh removing MORE than this share of a source's active entries is held */
   massRemovalThreshold: number;
   /** a source that is not listed here is DISABLED; enabling one is a config change, not code */
-  sources: Record<string, { enabled: boolean; massRemovalThreshold?: number }>;
+  sources: Record<string, SourceSettings>;
+}
+
+export interface SourceSettings {
+  enabled: boolean;
+  massRemovalThreshold?: number;
+  /** in place of the chain's: 0 drops an entry at the first good refresh that does not list it */
+  gracePeriodMs?: number;
+  /** only for a source whose `fetch` throws when it has no answer: its empty set then means "none" */
+  acceptsEmpty?: boolean;
 }
 
 export interface EffectiveToken {
@@ -94,11 +106,11 @@ export interface WhitelistManager {
 const LOWERCASE_ADDRESS = /^0x[0-9a-f]{40}$/;
 const precedence = (role: TokenRole) => TOKEN_ROLES.indexOf(role);
 
-/** Roles only ONE source may assign. `target` is open to every source. */
-const ROLE_AUTHORITY: Partial<Record<TokenRole, string>> = {
-  deny: MANUAL_SOURCE_ID,
-  hub: MANUAL_SOURCE_ID,
-  connector: AUTO_CONNECTOR_SOURCE_ID,
+/** Roles only THESE sources may assign. `target` is open to every source. */
+const ROLE_AUTHORITY: Partial<Record<TokenRole, readonly string[]>> = {
+  deny: [MANUAL_SOURCE_ID, BANS_SOURCE_ID],
+  hub: [MANUAL_SOURCE_ID],
+  connector: [AUTO_CONNECTOR_SOURCE_ID],
 };
 
 /** Own-chain entries, validated and deduplicated — or the reason the whole payload is rejected. */
@@ -122,8 +134,8 @@ function normalize(
       return { reason: `unknown role "${String(entry.role)}" for ${entry.address}` };
     }
     const authority = ROLE_AUTHORITY[entry.role];
-    if (authority !== undefined && authority !== sourceId) {
-      return { reason: `role "${entry.role}" may only come from "${authority}", not "${sourceId}"` };
+    if (authority !== undefined && !authority.includes(sourceId)) {
+      return { reason: `role "${entry.role}" may only come from "${authority.join('" or "')}", not "${sourceId}"` };
     }
 
     // listed twice by one source (manual allow + deny): the higher-precedence role wins
@@ -157,12 +169,12 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
 
   function effective(): EffectiveWhitelist {
     const tokens = new Map<Address, EffectiveToken>();
-    const denied = new Set<Address>();
+    const deniedBy = new Map<Address, string[]>();
 
     for (const row of listWhitelistRows(db, config.chain)) {
       if (!row.active || !isEnabled(row.source)) continue;
       if (row.role === "deny") {
-        denied.add(row.address);
+        deniedBy.set(row.address, [...(deniedBy.get(row.address) ?? []), row.source]);
         continue;
       }
       const token = tokens.get(row.address);
@@ -176,7 +188,13 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
         if (stablecoin) token.stablecoin = true;
       }
     }
-    for (const address of denied) tokens.delete(address); // deny always wins
+    const denied = new Set<Address>();
+    for (const [address, sources] of deniedBy) {
+      // a consumer's ban never takes a quote asset, and with it thousands of pools: only the manual list can
+      if (tokens.get(address)?.role === "hub" && sources.every((source) => source === BANS_SOURCE_ID)) continue;
+      denied.add(address);
+      tokens.delete(address); // otherwise deny always wins
+    }
 
     const wrapped = tokens.get(config.wrappedNative);
     if (wrapped && !denied.has(NATIVE_CURRENCY) && !tokens.has(NATIVE_CURRENCY)) {
@@ -209,7 +227,8 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
       return { status: "malformed", reason: normalized.reason };
     }
     const { entries } = normalized;
-    if (entries.length === 0) {
+    const settings = config.sources[sourceId];
+    if (entries.length === 0 && settings?.acceptsEmpty !== true) {
       log.warn(`[whitelist] ${sourceId}: refresh has no entries for ${config.chain}, ignored`);
       return { status: "empty" };
     }
@@ -217,7 +236,7 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
     const listed = new Set(entries.map((entry) => entry.address));
     const active = listWhitelistRows(db, config.chain, sourceId).filter((row) => row.active);
     const removing = active.filter((row) => !listed.has(row.address)).length;
-    const threshold = config.sources[sourceId]?.massRemovalThreshold ?? config.massRemovalThreshold;
+    const threshold = settings?.massRemovalThreshold ?? config.massRemovalThreshold;
     if (!force && active.length > 0 && removing / active.length > threshold) {
       log.error(
         `[whitelist] ${sourceId}: REFRESH HELD — it would remove ${removing} of ${active.length} ` +
@@ -232,9 +251,14 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
       source: sourceId,
       entries,
       now: now(),
-      gracePeriodMs: config.gracePeriodMs,
+      gracePeriodMs: settings?.gracePeriodMs ?? config.gracePeriodMs,
     });
-    const change = diff(before, effective());
+    const after = effective();
+    const change = diff(before, after);
+    const spared = entries.filter((entry) => entry.role === "deny" && after.tokens.get(entry.address)?.role === "hub");
+    if (spared.length > 0) {
+      log.warn(`[whitelist] ${sourceId}: a hub cannot be banned, ignored for ${spared.map((entry) => entry.address).join(", ")}`);
+    }
 
     if (change) {
       log.info(

@@ -27,10 +27,12 @@ export async function updateTrackedV4Pools(options: {
   whitelist: EffectiveWhitelist;
   stream: V4Stream;
   poller: V4Poller;
+  /** the ban list's pools of this stream (D65): a tracked one is evicted like one that left the whitelist */
+  banned?: ReadonlySet<string>;
 }): Promise<V4PoolsUpdate> {
-  const { registry, pool, deployment, whitelist, stream, poller } = options;
+  const { registry, pool, deployment, whitelist, stream, poller, banned } = options;
 
-  const eligible = selectV4Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.stream as Address);
+  const eligible = selectV4Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.stream as Address, banned);
   const repairs = planRepairs(stream.states(), eligible);
 
   if (repairs.inconsistent.length > 0) stream.markResyncing(repairs.inconsistent);

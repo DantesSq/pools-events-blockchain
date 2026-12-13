@@ -1,5 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { getChainConfig } from "@/chains";
+import { BanList } from "@/sources/bans";
+import { readBanList } from "@/sources/bans/read";
 import { migrateWithConsent } from "@/tracker/db/migrate";
 import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
 import { WriterLock } from "@/tracker/db/writer-lock";
@@ -32,7 +34,8 @@ import type { WhitelistManager } from "@/tracker/whitelist/manager";
 /**
  * One head observation per cycle, handed, unless `--discovery-only`, to the v2 state workflow, to
  * one v4 workflow per PoolManager of the chain unless `--no-v4`, and to the chain's one v3 workflow
- * unless `--no-v3`, then to discovery. With `--publish` each family is written to Redis as soon as
+ * unless `--no-v3`, then to discovery. With `--bans` the tokens and pools of the ban list in the dex
+ * Redis are not tracked (D65). With `--publish` each family is written to Redis as soon as
  * its own step has read up to the head. The next poll is due as `nextPollDelayMs` says.
  */
 export async function main(args: string[]): Promise<number> {
@@ -79,21 +82,22 @@ export async function main(args: string[]): Promise<number> {
     const discoveryMetrics = metrics.stream("discovery");
     const tip = options.discoveryOnly ? undefined : new TipPools({ logs, config, tracker });
     if (!options.discoveryOnly) {
-      whitelist = await startWhitelist(db, config, options);
+      const bans = options.bans ? new BanList({ db, chain: config.chain, read: (chain) => readBanList(dexRedisUrl(), chain) }) : undefined;
+      whitelist = await startWhitelist(db, config, { ...options, banList: bans });
       tokens = new TokenCatalog({ db, pool: runtime.pool, config });
       if (options.publish) {
         publisher = new RedisPublisher({ url: dexRedisUrl(), chain: config.chain, db, tip, tokens, metrics: (stream) => metrics.stream(`redis:${stream}`) });
       }
-      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, tip, blockLogs, metrics: metrics.stream("state:v2") });
+      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v2") });
       const families = stateFamilies(config.chain, options);
       if (families.missing.length > 0) console.log(`[tracker] ${config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
       const { pool } = runtime;
       const trackerDb = db;
       v4 = families.v4.map((deployment) => {
         const poolManager = deployment.poolManager.toLowerCase();
-        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, tip, blockLogs, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
+        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, tip, bans, blockLogs, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
       });
-      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, tip, blockLogs, metrics: metrics.stream("state:v3") });
+      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v3") });
     }
     let lastCycleAt = Number.NEGATIVE_INFINITY;
     do {

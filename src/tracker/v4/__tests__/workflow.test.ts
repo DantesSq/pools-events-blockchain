@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { toHex, type Address, type Hash, type Hex } from "viem";
+import { getAddress, toHex, type Address, type Hash, type Hex } from "viem";
 import { NATIVE_CURRENCY } from "@/pools/v4/core/abi";
 import { modifyLiquidityEvent, swapEvent } from "@/pools/v4/core/__fixtures__/pool-events";
 import type { EventLog } from "@/pools/v4/core/events";
@@ -184,6 +184,27 @@ describe("v4 workflow", () => {
     x.setAll(branch(13));
     expect(await cycle(run, whitelist())).toMatchObject({ kind: "polled", pools: { evicted: 2, eligible: 1 } });
     expect([...run.workflow.stream!.statuses().keys()]).toEqual([ETH_USDC.poolId]);
+  });
+
+  it("evicts a pool the ban list names under this PoolManager's stream, as the Redis contract spells it, and no other's (D65)", async () => {
+    const x = setup();
+    const tracker = new HeadTracker({ pool: x.pool, config: x.config });
+    const banned = new Map<string, Set<string>>();
+    // the deployment's address is checksummed; the contract's stream id is lowercase
+    const workflow = new V4Workflow({ db: x.db, pool: x.pool, tracker, config: x.config, deployment: { ...deployment, poolManager: getAddress(MANAGER) },
+      bans: { pools: (stream) => banned.get(stream) ?? new Set() } });
+    const run = { tracker, workflow };
+    await cycle(run);
+    banned.set(`v4:${toHex(1, { size: 20 })}`, new Set([ETH_TGT.poolId]));
+    x.setAll(branch(13));
+    expect(await cycle(run)).toMatchObject({ kind: "polled", pools: { evicted: 0, eligible: 3 } });
+    banned.set(`v4:${MANAGER}`, new Set([ETH_TGT.poolId]));
+    x.setAll(branch(14));
+    expect(await cycle(run)).toMatchObject({ kind: "polled", pools: { evicted: 1, eligible: 2 } });
+    expect([...workflow.stream!.statuses().keys()].sort()).toEqual([ETH_USDC.poolId, TGT_USDC.poolId].sort());
+    banned.clear();
+    x.setAll(branch(15));
+    expect(await cycle(run)).toMatchObject({ kind: "polled", pools: { admitted: 1, evicted: 0, eligible: 3 } });
   });
 
   it("replays a gap up to the replay limit and takes a new snapshot at head beyond it", async () => {

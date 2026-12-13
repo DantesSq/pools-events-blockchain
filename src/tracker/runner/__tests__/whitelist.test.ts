@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, mock, spyOn } from "bun:test";
 import type { Address } from "viem";
 import { ETHEREUM } from "@/chains/ethereum";
 import fixture from "@/sources/binance/__fixtures__/coin-list.json";
+import { BanList } from "@/sources/bans";
 import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
 import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
-import { openTrackerDb } from "../../db/open";
+import { openTrackerDb, type TrackerDb } from "../../db/open";
 import { upsertPools } from "../../db/repositories/pools";
 import { listWhitelistRows } from "../../db/repositories/whitelist";
 import type { RegistryRecord } from "../../discovery/types";
@@ -20,6 +21,8 @@ const BINANCE_ON_ETH: Address[] = ["0xfab99fcf605fd8f4593edb70a43ba56542777777",
 const ACX: Address = "0x44108f0223a3c3028f5fe7aec7f9bb2e66bef82f";
 const REKT: Address = "0x4f8b986ecffe7bed5dbeb2b49310fb00ca85a539";
 const CONNECTOR: Address = "0x1111111111111111111111111111111111111111";
+const BANNED: Address = "0x2222222222222222222222222222222222222222";
+const BANNED_LINK: Address = "0x3333333333333333333333333333333333333333";
 
 function database() {
   const db = openTrackerDb(":memory:");
@@ -31,6 +34,16 @@ function v2Pair(a: Address, b: Address, n: number): RegistryRecord {
   const [token0, token1] = a < b ? [a, b] : [b, a];
   return { chain: "ETH", family: "v2", protocol: "uniswap", sourceAddress: "0xfafafafafafafafafafafafafafafafafafafafa", poolId: `0x${n.toString(16).padStart(40, "0")}`,
     token0, token1, fee: null, tickSpacing: null, hooks: null, hookFlags: null, isDynamicFee: null, hookClass: null, createdBlock: 1n, source: "logs" };
+}
+
+/** a ban list that answers these tokens and v2 pairs (by their number), or has no key when `list` is null */
+function bans(db: TrackerDb, list: { tokens: Address[]; pools: number[] } | null): BanList {
+  const value = list && {
+    v: 1, complete: true,
+    tokens: list.tokens.map((address) => ({ address, reason: "refuses-transfers", block: 1 })),
+    pools: list.pools.map((n) => ({ stream: "v2", id: `0x${n.toString(16).padStart(40, "0")}`, token: ACX, reason: "token-refuses-pool", block: 1 })),
+  };
+  return new BanList({ db, chain: "ETH", read: async () => (value ? JSON.stringify(value) : null) });
 }
 
 function listedBy(manager: WhitelistManager, source: string): Address[] {
@@ -48,7 +61,7 @@ describe("runner whitelist", () => {
   });
 
   /** the real manual list of ETH, and Binance answered from the recorded fixture */
-  async function start(options: { cexTargets?: boolean; binanceTargets?: boolean; connectors?: boolean } = {}, db = database()) {
+  async function start(options: { cexTargets?: boolean; binanceTargets?: boolean; connectors?: boolean; banList?: BanList } = {}, db = database()) {
     spyOn(console, "info").mockImplementation(() => {});
     const warned = spyOn(console, "warn").mockImplementation(() => {});
     const fetched = spyOn(globalThis, "fetch").mockImplementation((async () => Response.json(fixture.response)) as unknown as typeof fetch);
@@ -120,6 +133,34 @@ describe("runner whitelist", () => {
     mock.restore();
     const t = await start({ connectors: true }, db);
     expect(t.manager.effective().tokens.get(CONNECTOR)).toMatchObject({ role: "connector", sources: ["auto-connector"] });
+  });
+
+  it("with a ban list, denies its tokens and takes no connector through its pools, before the first step", async () => {
+    const db = database();
+    upsertPools(db, [v2Pair(ACX, CONNECTOR, 1), v2Pair(CONNECTOR, WETH, 2), v2Pair(ACX, BANNED_LINK, 3), v2Pair(BANNED_LINK, WETH, 4), v2Pair(ACX, BANNED, 5), v2Pair(BANNED, WETH, 6)]);
+    const banList = bans(db, { tokens: [BANNED, WETH], pools: [3] });
+    const t = await start({ connectors: true, banList }, db);
+    expect(listedBy(t.manager, "auto-connector")).toEqual([CONNECTOR]);
+    expect(t.manager.effective().denied.has(BANNED)).toBe(true);
+    // a ban never takes a hub
+    expect(t.manager.effective().tokens.get(WETH)).toMatchObject({ role: "hub" });
+    expect([...banList.pools("v2")]).toEqual([v2Pair(ACX, BANNED_LINK, 3).poolId]);
+  });
+
+  it("starts when the ban list cannot be read, with the bans stored before, and ignores them without the flag", async () => {
+    const db = database();
+    upsertPools(db, [v2Pair(ACX, CONNECTOR, 1), v2Pair(CONNECTOR, WETH, 2), v2Pair(ACX, BANNED, 5), v2Pair(BANNED, WETH, 6)]);
+    await start({ connectors: true, banList: bans(db, { tokens: [BANNED], pools: [1] }) }, db);
+    mock.restore();
+    const unread = bans(db, null);
+    const t = await start({ connectors: true, banList: unread }, db);
+    expect(listedBy(t.manager, "auto-connector")).toEqual([]);
+    expect(t.manager.effective().denied.has(BANNED)).toBe(true);
+    expect(unread.pools("v2").size).toBe(1);
+    expect(t.warned.mock.calls.map(([line]) => line)).toContain("[whitelist] bans: refresh failed, keeping the last known good set");
+    mock.restore();
+    const off = await start({ connectors: true }, db);
+    expect(listedBy(off.manager, "auto-connector").sort()).toEqual([CONNECTOR, BANNED].sort());
   });
 
   it("refuses to start when cex cannot be read or answers none and no CEX token is stored", async () => {

@@ -11,12 +11,14 @@ import type { V4SnapshotRequest } from "../snapshot";
  * The v4 tracking rule: a pool of this PoolManager whose hooks, if any, leave its swaps to the
  * pool's own math (D61), whose both tokens are whitelisted, the native currency included, and whose
  * fee is under 50% (D60). Nothing about depth: an empty pool is tracked like any other. Each pool
- * comes with its tick spacing and band, ready to be read.
+ * comes with its tick spacing and band, ready to be read. `banned` are the ban list's pools of this
+ * PoolManager (D65), which nobody can trade.
  */
 export function selectV4Eligible(
   pools: Iterable<TokenPairPool>,
   whitelist: EffectiveWhitelist,
   poolManager: Address,
+  banned: ReadonlySet<string> = new Set(),
 ): Map<PoolId, V4SnapshotRequest> {
   const eligible = new Map<PoolId, V4SnapshotRequest>();
   for (const pool of pools) {
@@ -24,6 +26,7 @@ export function selectV4Eligible(
     const token1 = whitelist.tokens.get(pool.token1);
 
     if (!token0 || !token1 || pool.sourceAddress !== poolManager || pool.tickSpacing === null) continue;
+    if (banned.has(pool.poolId)) continue;
     // the dynamic-fee flag is above the cap, so a fee that passes is the pool key's, fixed for life
     if (pool.fee === null || !underFeeCap(pool.fee)) continue;
     if (pool.hooks === null || !swapIsThePools(pool.hooks, pool.fee)) continue;
