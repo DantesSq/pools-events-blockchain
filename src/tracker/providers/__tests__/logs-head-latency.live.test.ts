@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AbiEvent, Address, Hash } from "viem";
 import { ETHEREUM } from "@/chains/ethereum";
+import type { RpcRole } from "@/chains/types";
 import { UNIV2_SYNC_EVENT } from "@/pools/v2/protocols/univ2-abi";
 import { POOL_STATE_EVENTS } from "@/pools/v4/core/events";
 import { resolveV4Venue } from "@/pools/v4/protocols/registry";
@@ -44,8 +45,9 @@ live("head and log latency per endpoint — live", () => {
     const path = join(root, "data", `logs-head-latency.ETH.${new Date().toISOString().replaceAll(":", "-")}.json`);
     const filters = stateFilters();
     const headEndpoints = endpointsWith("head");
-    const logEndpoints = endpointsWith("logs").filter(({ url }) => ETHEREUM.rpcs.find((rpc) => rpc.url === url)!.measured.supportsLogsByBlockHash);
-    const catchUp = logEndpoints.find(({ url }) => url === CATCH_UP_URL);
+    const blockLogEndpoints = endpointsWith("block-logs");
+    const rangeEndpoints = endpointsWith("logs");
+    const catchUp = rangeEndpoints.find(({ url }) => url === CATCH_UP_URL);
     if (!catchUp) throw new Error(`${CATCH_UP_URL} no longer serves logs`);
     const { pool: headPool } = budgetedPool(rounds * 3);
     const samples: Sample[] = [];
@@ -63,8 +65,8 @@ live("head and log latency per endpoint — live", () => {
           { endpoints: headEndpoints, request: { kind: "block-latest" } },
           { endpoints: headEndpoints, request: { kind: "block-by-number" } },
           { endpoints: headEndpoints, request: { kind: "block-by-hash" } },
-          ...filters.map((filter) => ({ endpoints: logEndpoints, request: { kind: "logs-by-hash", filter } as Request })),
-          ...filters.map((filter) => ({ endpoints: logEndpoints, request: { kind: "logs-range", filter, blocks: 10 } as Request })),
+          ...filters.map((filter) => ({ endpoints: blockLogEndpoints, request: { kind: "logs-by-hash", filter } as Request })),
+          ...filters.map((filter) => ({ endpoints: rangeEndpoints, request: { kind: "logs-range", filter, blocks: 10 } as Request })),
           { endpoints: [catchUp], request: { kind: "logs-range", filter: v4, blocks: 1_000 } },
           { endpoints: [catchUp], request: { kind: "logs-range", filter: v4, blocks: 3_000 } },
         ];
@@ -96,7 +98,7 @@ function stateFilters(): Filter[] {
   ];
 }
 
-function endpointsWith(role: "head" | "logs"): Endpoint[] {
+function endpointsWith(role: RpcRole): Endpoint[] {
   return ETHEREUM.rpcs
     .filter(({ roles }) => roles.includes(role))
     .map(({ url }) => ({ url, client: createEndpointClient(url, { timeoutMs }) }));

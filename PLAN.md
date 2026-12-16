@@ -1226,7 +1226,55 @@ families' checkpoints and matched the chain (2026-10-14). Remaining:
   less per steady cycle (1.86 s to 1.20 s) and about 50 s less at startup. Deferred to Phase 5, where
   per-block latency reaches Redis consumers; it needs a rule for a family whose step fails while the
   others succeed. Now Phase 5 step 5's step B: the steps are bound by CPU, so it waits for "Steady
-  step CPU".
+  step CPU". That is done (D52), and the user wants this after the head arrival measurement below. The
+  gain is at most how far v4 and v3 publish behind v2 (0.6 and 0.8 s on 2026-12-08); first measure how
+  much of their steps is waiting on the network and how much is CPU.
+- **When a block reaches the endpoints** (2026-12-16), to replace the provisional 4 s of
+  `headPollDelayMs` (D51). `src/tools/head-arrival/` follows each slot along the runner's path: the
+  head endpoint has the block (pushed over a WebSocket, and asked once a second), a second endpoint
+  confirms it, its logs are read at once by hash and compared with a read five slots later. LIVE,
+  read-only, no database and no Redis; an endpoint that bans is not asked again after its first
+  refusal.
+  - First run, from the laptop, so without mevblocker (50 slots, none missed, 402 requests,
+    `data/head-arrival.ETH.2026-12-16T10-53-14-799Z.jsonl` there). publicnode had pushed 24 of the 50
+    blocks by 2.0 s into their slot, 38 by 2.5 s, 46 by 3.5 s and 48 by 4.0 s. One block was not
+    pushed while its slot was followed, and one was pushed 0.5 s after a poll already had it, so a
+    subscription needs the polls behind it.
+  - Replayed on the 49 pushed arrivals, average time to a seen head and head requests per block: today's
+    4 s and 1 s retries 4.1 s and 1.06; 2.5 s and 0.5 s retries 2.8 s and 1.57; the push 2.2 s and 0.
+  - drpc confirmed the block on its first try all 18 times it answered (32 times a 429). Early logs
+    equalled the later read on all 9 blocks that could be compared. blastapi's first log read failed
+    (`transient`) on 38 of 50 blocks, and most of its later reads too; the cause is not known, and the
+    probe now keeps the error's text.
+  - Not explained: on 2026-12-08 the VPS made 1.32 head polls per cycle, about a third of the blocks
+    not out at 4 s, against 2 of 50 here.
+  - On the VPS with mevblocker (54 blocks pushed): the 4 s is not what makes blocks late. Polls on
+    publicnode had every block at 3.5 s, but mevblocker confirmed only 23 of 55 at the first try (30
+    `missing`, 2 timeouts), and 6 of 55 first log reads timed out.
+  - Other endpoints, from chainlist's 69 entries: a laptop shortlist, then 30 minutes on the VPS with a
+    script outside the repo (2026-12-16, blocks 26,642,841–26,642,985, 145 blocks, 2,002 requests).
+    From the slot's start, half / 90% / worst:
+
+    | | Time | Late |
+    |---|---|---|
+    | tracker, v2 step done | 4.35 / 9.30 / 18.19 s | 38 over 5 s |
+    | blockmachine HTTP, block and logs in hand | 1.92 / 3.33 / 3.58 s | 0 over 4 s |
+    | blockmachine, logs asked over its WebSocket | 1.88 / 3.31 / 3.56 s | 0 over 4 s |
+    | blockreq HTTP, block and logs in hand | 2.35 / 3.92 / 6.00 s | 11 over 4 s |
+
+    mevblocker timed out 20 times in the tracker's 155 blocks of those minutes, which fits the late
+    blocks. No endpoint gave another hash or other logs. Step 1, new endpoints: D66.
+  - Logs over a WebSocket (laptop, 20 minutes, 96 blocks): a `logs` subscription has no mark for a
+    block's last log, and 0.5 s of silence would have cut short 5 of 91 blocks on blockmachine. Asking
+    for them over the socket works, but saves 0.04 s over HTTP on the VPS: not built.
+  - Sockets can go silent without closing (blockmachine twice and sentio once on the laptop, none on
+    the VPS), so a subscription needs a second one, a check for silence and the polls behind it.
+  - Next, after D66 has run for a day: step 2, a push wakes the poll. publicnode, blockmachine and
+    blockreq sockets; when two have pushed the same new hash the runner polls at once, with its checks
+    and the timed poll unchanged. blockmachine then comes first for `head`, as publicnode's HTTP often
+    lacks a block at its first push. Being too early is not free: a head seen but not confirmed fails
+    the cycle and the next poll waits `pollIntervalMs` (12 s), which has to become a short retry.
+  - Then the state steps side by side (above).
 
 ### Later
 BSC / BASE / ROBINHOOD (`src/chains/*.ts` exist with measured RPCs; need `checkpointIntervalBlocks`,
@@ -1347,6 +1395,7 @@ on ETH and too much for a chain with sub-second blocks; `stream.states()` reads 
 | D63 | v3 protocols decode pool events per event (`poolEventDecoders: {swap, mint, burn}`), not with one `decodePoolEvent`: forks sharing a topic0 must share its decoder, and PancakeSwap's `Swap` differs while its `Mint` and `Burn` are Uniswap's. PancakeSwap v3 on ETH is registered with it: its own `Swap` and tier table (2500 → 50), pools CREATE2'd by its PoolDeployer, `slot0.feeProtocol` as two uint16 shares of 10,000; everything else Uniswap's. Deployment checked against the chain on 2026-12-09, deploy block 16,950,686. Updates D42's `decodePoolEvent` | `src/pools/v3/protocols/{protocol.ts,uniswap/events.ts,pancakeswap/}`, `src/tracker/v3/state/decode-log.ts` |
 | D64 | The Redis contract carries a token table per chain (the user's choice, 2026-12-11): the effective whitelist as one value (`dex:v3:tokens:<CHAIN>`), each token's role (hub, target or connector), `stablecoin`, and on address(0) the wrapped token it stands for, so a consumer needs neither our files nor RPC to tell hubs, dollars and unvouched tokens apart. A marker (`dex:v3:tokens-rev:<CHAIN>`, `{epoch, rev}`) is written with it in one transaction, and the replica reads it with the heads, so no new kind of change entry and `CONTRACT_VERSION` stays 1. The runner hands the publisher the whitelist once per cycle; the next stream publish writes it when it differs by value (the whitelist's own change signal sees roles only), before the epoch's first head, and again under a new epoch. No table, or one of another epoch, means not known yet | `src/redis/{contract,connection,publisher,records}.ts`, `src/redis/client/replica.ts` (`tokens()`), `src/main.ts` |
 | D65 | A ban list written by a consumer (the user's choice, 2026-12-12; pool bans in the database, 2026-12-13): the scanner found published pools nobody can trade for reasons no record shows (a token whose every transfer reverts; a pair USDC has blacklisted; a pair its own token refuses). One consumer keeps one value at `dex:v3:bans:<CHAIN>`, the whole list every time, with two reasons only: `refuses-transfers` for a token and `token-refuses-pool` for a pool, each with the block it was checked at; at most 100 tokens and 1,000 pools, one bad entry refuses the list, a missing key changes nothing and empty arrays lift everything. The tracker reads it with `--bans`, every minute, over a connection of its own, and trusts it without a check on the chain. Tokens: a `bans` source that may deny beside the manual list, with settings of its own (no grace period, an empty set accepted, never held), and a ban never removes a hub. Pools: stored by migration 005 (`pool_bans`) so they hold through any restart, held in memory, left out by each family's selection, so a tracked one leaves Redis in the next step's `removed`, and no link for a connector. A pool short of what its liquidity owes, and a hook that refuses swaps, are not reasons yet: the first depends on the size, the second on the sender. `CONTRACT_VERSION` stays 1. Updates D59's "the bot judges trust" for these two cases | `src/redis/contract.ts`, `src/sources/bans/`, `src/tracker/whitelist/manager.ts`, `src/tracker/db/migrations/005-pool-bans.ts`, `src/tracker/db/repositories/pool-bans.ts`, `src/tracker/v{2,3,4}/selection/`, `src/tracker/v{2,3,4}/workflow/workflow.ts`, `src/tracker/whitelist/connector-links.ts`, `src/tracker/runner/{args,whitelist}.ts`, `src/main.ts`, `deploy/systemd/dex-v3-tracker.service` |
+| D66 | blockmachine and blockreq confirm ETH's blocks and serve their logs (the user's choice, 2026-12-16), after mevblocker, which did both, timed out 20 times in 155 blocks on the VPS. One block's logs by hash get their own role, `block-logs`, apart from ranges (`logs`): blockmachine is fastest at the tip but serves only the last 10,000 blocks, and mevblocker's 10,000-block ranges have no second free source. ETH order: head publicnode → blockmachine → blockreq → mevblocker → drpc; block-logs blockmachine → blockreq → blastapi → drpc; logs and state unchanged. mevblocker stays fourth for `head` because old headers (backfills, long catch-ups) need an endpoint that keeps them: the two new ones promise recent blocks only, and drpc alone often refuses. Other chains: `block-logs` beside `logs` wherever logs by hash are served, same order. Both new endpoints are free and keyless with no stated daily limit, measured for 30 minutes on the VPS. Updates D50's order | `src/chains/`, `src/tracker/logs/get-logs.ts` |
 
 ### Proposed, awaiting your numbers ("defaults" accepts them)
 | # | Item | Proposal |

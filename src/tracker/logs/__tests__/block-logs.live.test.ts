@@ -134,7 +134,7 @@ maybe("one read per block for every reader (D55) — live", () => {
     const pool = createRpcPool({ config, createClient });
     const tracker = new HeadTracker({ pool, config });
     const prepare = (page: LogPage, expected: { from: bigint; to: bigint }) => prepareJournalPage(page, expected, tracker.headers());
-    const endpoints = config.rpcs.filter(({ roles, measured }) => roles.includes("logs") && measured.supportsLogsByBlockHash);
+    const endpoints = config.rpcs.filter(({ roles, measured }) => roles.includes("block-logs") && measured.supportsLogsByBlockHash);
     const sources: Source[] = [{ name: "pool", pool, shared: new BlockLogs({ pool, tracker }), own: createGetLogsByBlockHash(pool, prepare), ownReads: 0 },
       ...endpoints.map((rpc) => {
         // alone, so an endpoint's own answers are compared; no second round, so a failing one does not hold the head up

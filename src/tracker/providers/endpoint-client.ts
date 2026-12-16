@@ -63,7 +63,8 @@ export function toRpcError(error: unknown, method = "unknown"): RpcError {
     }
 
     const rpc = error.walk((cause) => cause instanceof RpcRequestError) as RpcRequestError | null;
-    if (rpc) return new RpcError(rpc.details, { method, code: rpc.code, cause: error });
+    // an error object without a `message` leaves `details` undefined (api.zan.top, 2026-12-16)
+    if (rpc) return new RpcError(rpc.details || rpc.shortMessage, { method, code: rpc.code, cause: error });
 
     const httpError = error.walk((cause) => cause instanceof HttpRequestError) as HttpRequestError | null;
     if (httpError) {

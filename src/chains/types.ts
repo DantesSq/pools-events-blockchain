@@ -64,10 +64,13 @@ export interface ChainConfig {
 
 /**
  *  - `state` block-pinned `eth_call`/multicall: snapshots, repair, token metadata
- *  - `logs`  `eth_getLogs`, including topic-only filters over a block range
+ *  - `logs`  `eth_getLogs` over a block range, including topic-only filters
+ *  - `block-logs`  `eth_getLogs` for one block by its hash, what the runner reads for every new
+ *    block. Apart from `logs` because the best endpoint differs (D66): the fastest at the tip may
+ *    serve short ranges only, and the widest ranges may come from a slow one.
  *  - `head`  `eth_blockNumber` / `eth_getBlockByNumber`: head tracking, parent-hash checks
  */
-export type RpcRole = "state" | "logs" | "head";
+export type RpcRole = "state" | "logs" | "block-logs" | "head";
 
 export interface RpcEndpoint {
   url: string;

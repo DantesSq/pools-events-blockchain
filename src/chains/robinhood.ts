@@ -40,7 +40,7 @@ export const ROBINHOOD: ChainConfig = {
   rpcs: [
     {
       url: "https://rpc.mainnet.chain.robinhood.com",
-      roles: ["logs", "head", "state"],
+      roles: ["logs", "block-logs", "head", "state"],
       measured: {
         probedAt: "2026-09-22",
         supportsBatch: true,
@@ -55,7 +55,7 @@ export const ROBINHOOD: ChainConfig = {
     },
     {
       url: "https://rpc-robinhood.blockmachine.io",
-      roles: ["state", "logs"],
+      roles: ["state", "logs", "block-logs"],
       // every ladder stopped on its rate limit at 2 requests/second, so hold it below that
       maxRequestsPerSecond: 1,
       measured: {

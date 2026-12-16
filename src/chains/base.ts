@@ -43,7 +43,7 @@ export const BASE: ChainConfig = {
   rpcs: [
     {
       url: "https://mainnet.base.org",
-      roles: ["logs", "state", "head"],
+      roles: ["logs", "block-logs", "state", "head"],
       measured: {
         probedAt: "2026-09-22",
         supportsBatch: true,
@@ -57,7 +57,7 @@ export const BASE: ChainConfig = {
     },
     {
       url: "https://base-rpc.publicnode.com",
-      roles: ["head", "logs"],
+      roles: ["head", "logs", "block-logs"],
       measured: {
         probedAt: "2026-09-22",
         supportsBatch: true,

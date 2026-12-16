@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { BaseError, BlockNotFoundError, TimeoutError, keccak256, stringToHex } from "viem";
+import { BaseError, BlockNotFoundError, RpcRequestError, TimeoutError, keccak256, stringToHex } from "viem";
 import { toRpcError } from "../endpoint-client";
 import { RpcError } from "../errors";
 
@@ -53,6 +53,13 @@ describe("RpcError — real provider responses", () => {
   it("1rpc and geth: pruned state", () => {
     expect(call("historical state d67e4d45 is not available", { code: -32000 }).kind).toBe("no-archive");
     expect(call("missing trie node 3f2a (path ) state 0x1b is not available", { code: -32000 }).kind).toBe("no-archive");
+  });
+
+  it("blockmachine and blockreq: blocks older than the free window (2026-12-16)", () => {
+    const blockmachine = "keyless requests are served for the most recent 10000 blocks only; block 26633012 is older than that; use an API key for older blocks";
+    const blockreq = "public endpoint only serves recent blocks (last 1024). Register at blockreq.com for historical / archive access.";
+    expect(getLogs(blockmachine, { code: -32002 }).kind).toBe("no-archive");
+    expect(getLogs(blockreq, { code: -32601 }).kind).toBe("no-archive");
   });
 
   it("publicnode: topic-only filters refused", () => {
@@ -130,6 +137,12 @@ describe("RpcError — generic shapes", () => {
     const error = toRpcError(wrapped, "eth_getLogs");
     expect(error.kind).toBe("timeout");
     expect(error.cause).toBe(wrapped);
+  });
+
+  it("classifies an error object without a message by its code, not by crashing", () => {
+    const refusal = (code: number) => toRpcError(new RpcRequestError({ url: "https://rpc.invalid", body: {}, error: { code } as { code: number; message: string } }), "eth_getLogs");
+    expect(refusal(-32000)).toMatchObject({ name: "RpcError", kind: "transient", code: -32000 });
+    expect(refusal(-32601).kind).toBe("unsupported");
   });
 
   it("keeps the provider's code, status and message for logs", () => {

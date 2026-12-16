@@ -38,7 +38,7 @@ function prepare(page: LogPage, expected: BlockInterval, preparePage?: PrepareLo
  */
 export function createGetLogsByBlockHash(pool: RpcPool, preparePage?: PrepareLogPage) {
   return function getLogsAt(block: BlockHeader, filter: LogFilter): Promise<LogPage> {
-    return pool.use({ role: "logs", accepts: (measured) => measured.supportsLogsByBlockHash }, async (client) => {
+    return pool.use({ role: "block-logs", accepts: (measured) => measured.supportsLogsByBlockHash }, async (client) => {
       const logs = await client.getLogs({ ...filter, blockHash: block.hash });
       for (const log of logs) {
         if (log.blockHash.toLowerCase() !== block.hash.toLowerCase() || log.blockNumber !== block.number) {

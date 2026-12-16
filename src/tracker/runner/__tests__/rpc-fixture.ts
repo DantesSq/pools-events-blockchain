@@ -36,8 +36,8 @@ function answer(call: { target: Address; callData: Hex }): Hex {
 }
 let logReads = 0;
 let headPolls = 0;
-/** two refusals per endpoint that serves logs: the pool tries them all, waits for a cooldown, tries them all again, then the cycle fails */
-const rateLimitedLogReads = 2 * originalConfig("ETH").rpcs.filter((rpc) => rpc.roles.includes("logs")).length;
+/** two refusals per endpoint that serves a block's logs: the pool tries them all, waits for a cooldown, tries them all again, then the cycle fails */
+const rateLimitedLogReads = 2 * originalConfig("ETH").rpcs.filter((rpc) => rpc.roles.includes("block-logs")).length;
 globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
   const body = JSON.parse(String(init?.body));
   const requests = Array.isArray(body) ? body : [body];

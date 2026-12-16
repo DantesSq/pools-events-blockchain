@@ -25,7 +25,8 @@ maybe("validated state pages — live", () => {
     let duplicate = false;
     let mismatch = false;
     let pin: BlockHeader | undefined;
-    const endpoints = ETHEREUM.rpcs.filter((rpc) => rpc.roles.includes("logs") && rpc.roles.includes("head")).slice(0, 2);
+    // each serves the pages and the heads they are checked against, whatever the runner asks it for
+    const endpoints = ETHEREUM.rpcs.filter((rpc) => rpc.roles.includes("logs")).slice(0, 2).map((rpc) => ({ ...rpc, roles: ["logs", "head"] as const }));
     expect(endpoints).toHaveLength(2);
     // range pages under test: by hash, a stale journal hash is an unknown block, never a journal mismatch
     const config = { ...ETHEREUM, rpcs: endpoints, reorgDepth: 2, getLogs: { ...ETHEREUM.getLogs, tipByBlockHash: false } };

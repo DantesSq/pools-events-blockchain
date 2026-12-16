@@ -59,7 +59,7 @@ export const BSC: ChainConfig = {
   rpcs: [
     {
       url: "https://bsc.rpc.sentio.xyz",
-      roles: ["logs", "state", "head"],
+      roles: ["logs", "block-logs", "state", "head"],
       measured: {
         probedAt: "2026-09-22",
         supportsBatch: true,
@@ -76,7 +76,7 @@ export const BSC: ChainConfig = {
       // the key below is PUBLISHED IN CHAINLIST and shared with everyone who reads it — replace it
       // with your own NodeReal key before this carries production traffic
       url: "https://bsc-mainnet.nodereal.io/v1/64a9df0874fb4a93b9d0a3849de012d3",
-      roles: ["logs", "state"],
+      roles: ["logs", "block-logs", "state"],
       measured: {
         probedAt: "2026-09-22",
         supportsBatch: true,
@@ -91,7 +91,7 @@ export const BSC: ChainConfig = {
     },
     {
       url: "https://bsc-rpc.publicnode.com",
-      roles: ["head", "logs"],
+      roles: ["head", "logs", "block-logs"],
       measured: {
         probedAt: "2026-09-22",
         supportsBatch: true,

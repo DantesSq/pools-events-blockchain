@@ -34,8 +34,9 @@ async function main(args: string[]): Promise<number> {
   const config = getChainConfig(options.chain);
   const events = stateEvents(config);
   const [head, confirm] = endpointsFor(config, "head", options.skip).map((url) => new ViemReads(url, events));
-  const logs = endpointsFor(config, "logs", options.skip).slice(0, 2).map((url) => new ViemReads(url, events));
-  const later = logs.find(({ url }) => !BANS_THE_IP.includes(url));
+  const logs = endpointsFor(config, "block-logs", options.skip).slice(0, 2).map((url) => new ViemReads(url, events));
+  // the second where it may be asked: the first one's early answer is then compared with another endpoint's
+  const later = logs.findLast(({ url }) => !BANS_THE_IP.includes(url));
   if (!head || !confirm || !later) throw new Error(`${config.chain} needs two head endpoints and a logs endpoint that does not ban`);
 
   const path = `data/head-arrival.${config.chain}.${new Date().toISOString().replace(/[:.]/g, "-")}`;
@@ -74,7 +75,7 @@ function stateEvents(config: ChainConfig): AbiEvent[] {
 /** In the runner's order. */
 function endpointsFor(config: ChainConfig, role: RpcRole, skip: readonly string[]): string[] {
   return config.rpcs
-    .filter(({ url, roles, measured }) => roles.includes(role) && !skip.includes(url) && (role !== "logs" || measured.supportsLogsByBlockHash))
+    .filter(({ url, roles, measured }) => roles.includes(role) && !skip.includes(url) && (role !== "block-logs" || measured.supportsLogsByBlockHash))
     .map(({ url }) => url);
 }
 

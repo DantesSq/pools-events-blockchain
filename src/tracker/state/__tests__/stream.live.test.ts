@@ -31,7 +31,8 @@ maybe("atomic state stream — live", () => {
       rollbackMatchesCheckpoint: false, rollbackReplayMatches: false, fullRollbackMatchesInitial: false,
     };
     const pool = createRpcPool({
-      config: { ...ETHEREUM, rpcs: ETHEREUM.rpcs.filter((rpc) => rpc.roles.includes("logs") && rpc.roles.includes("head")) },
+      // headers and logs of blocks 128 below the head, from endpoints that keep them
+      config: { ...ETHEREUM, rpcs: ETHEREUM.rpcs.filter((rpc) => rpc.roles.includes("logs")).map((rpc) => ({ ...rpc, roles: ["logs", "head"] as const })) },
       createClient: (url, instrument, measured) => createEndpointClient(url, {
         supportsBatch: measured.supportsBatch === true, timeoutMs: 8_000,
         instrument: (method, send) => instrument(method, () => {

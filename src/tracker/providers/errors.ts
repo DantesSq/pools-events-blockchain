@@ -107,7 +107,7 @@ function classify(
 
   // publicnode words pruning as "Archive requests require a personal token" under -32602, so this
   // must run before anything keyed on that code.
-  if (/missing trie node|historical state|archive|pruned/.test(text)) return { kind: "no-archive" };
+  if (/missing trie node|historical state|archive|pruned|most recent \d+ blocks only/.test(text)) return { kind: "no-archive" };
 
   if (request.code === 3 || /execution reverted|invalid opcode|out of gas/.test(text)) {
     return { kind: "execution" };

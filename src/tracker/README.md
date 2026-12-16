@@ -341,7 +341,8 @@ s when measured) is answered sooner by another endpoint (D48, D50). State reads 
 endpoints with no failure in the last 10 minutes; those with failures follow, fewest first, so one
 that often fails, but never three times in a row, stops being asked without being cooled down (D49).
 When only one endpoint is clean it still takes every page. Head and logs keep the config's order,
-set from measured latency (D50). A request that failed
+set from measured latency (D50). One block's logs by its hash have their own role, `block-logs`, as the
+endpoint that is fastest at the tip is not the one with the long ranges (D66). A request that failed
 on every endpoint, one of them by a timeout, 429 or transient error, waits for the first cooldown to
 end (at most 30 s) and tries them all once more before the error reaches the caller; a block no
 endpoint has, or a page every endpoint answers wrongly, goes straight back (D49).

@@ -14,6 +14,13 @@ import type { ChainConfig } from "./types";
  *  - logs, 2026-12-04: mevblocker stays first for its long ranges, though about 10% of its reads by
  *    hash never answered; blastapi answered 116 of 120, all but one within 300 ms; drpc 40–60% 429s.
  *  - state, 2026-12-03: see D48 in PLAN.md.
+ *  - confirming a block and its logs by hash, 2026-12-16 (D66), 145 blocks asked the moment they
+ *    were pushed: blockmachine had every block and its logs at the first try, in about 50 ms each;
+ *    blockreq 140 blocks and 144 logs, in about 350 ms. mevblocker, which did both until then, timed
+ *    out 20 times in 155 blocks, so it keeps its long ranges and state, and `head` only behind those
+ *    two: they promise recent blocks only, and drpc alone often refuses.
+ *  - blockmachine and blockreq are free and keyless, with no stated daily limit, and serve only the
+ *    last 10,000 and 1,024 blocks: never `logs` or archive reads.
  *
  * What the probes (2026-09-19, 2026-09-20) showed, and why the roles look the way they do:
  *  - mevblocker is the ONLY free endpoint with a usable log range: 10k blocks, address-filtered
@@ -28,6 +35,9 @@ import type { ChainConfig } from "./types";
  *  - DROPPED 2026-12-04: 1rpc.io/eth (no archive, no logs by block hash; its 256-call state pages
  *    took 7 s at the median with 45% failing; its head reads took 3.7–7 s at the median, and 19
  *    of 60 failed).
+ *  - NOT ADDED 2026-12-16, of chainlist's 43 other keyless endpoints: tenderly and thirdweb (429 on
+ *    the VPS within two blocks), thyme (5 units a second, a log read costs 4), nodeflare (served
+ *    10,000 blocks by topic, then refused every `eth_getLogs` within the hour).
  */
 export const ETHEREUM: ChainConfig = {
   chain: "ETH",
@@ -49,6 +59,36 @@ export const ETHEREUM: ChainConfig = {
       },
     },
     {
+      url: "https://rpc-eth.blockmachine.io",
+      roles: ["head", "block-logs"],
+      measured: {
+        probedAt: "2026-12-16",
+        supportsBatch: true,
+        archive: false,
+        recentState: true,
+        supportsLogsByBlockHash: true,
+        maxLogsRangeByAddress: 5_000,
+        maxLogsRangeBySparseTopic: 5_000,
+        maxLogsRangeByDenseTopic: 1_000,
+        maxMulticallCalls: 1_000,
+      },
+    },
+    {
+      url: "https://ethereum-rpc.blockreq.com/v1/rpc/public",
+      roles: ["head", "block-logs"],
+      measured: {
+        probedAt: "2026-12-16",
+        supportsBatch: true,
+        archive: false,
+        recentState: true,
+        supportsLogsByBlockHash: true,
+        maxLogsRangeByAddress: 500,
+        maxLogsRangeBySparseTopic: 500,
+        maxLogsRangeByDenseTopic: 500,
+        maxMulticallCalls: 4_000,
+      },
+    },
+    {
       url: "https://rpc.mevblocker.io",
       roles: ["logs", "state", "head"],
       measured: {
@@ -64,7 +104,7 @@ export const ETHEREUM: ChainConfig = {
     },
     {
       url: "https://eth-mainnet.public.blastapi.io",
-      roles: ["state", "logs"],
+      roles: ["state", "logs", "block-logs"],
       measured: {
         probedAt: "2026-09-20",
         supportsBatch: true,
@@ -78,7 +118,7 @@ export const ETHEREUM: ChainConfig = {
     },
     {
       url: "https://eth.drpc.org",
-      roles: ["state", "head", "logs"],
+      roles: ["state", "head", "logs", "block-logs"],
       measured: {
         probedAt: "2026-09-20",
         supportsBatch: true,
