@@ -1,7 +1,7 @@
 import type { Address } from "viem";
 import { getChainConfig } from "@/chains";
 import type { ChainConfig } from "@/chains/types";
-import { CEX_SOURCE_ID } from "@/sources/types";
+import { BRIDGES_SOURCE_ID, CEX_SOURCE_ID } from "@/sources/types";
 import { openTrackerDb } from "@/tracker/db/open";
 import { listTokens } from "@/tracker/db/repositories/tokens";
 import type { BlockRef } from "@/tracker/discovery/types";
@@ -50,8 +50,8 @@ async function main(args: string[]): Promise<number> {
     : openTrackerDb(`data/${config.chain}.db`, { readonly: true });
   const runtime = createRunnerRuntime(pacedConfig(config, options.skip), options);
   try {
-    // the tracker on the VPS runs with --cex-targets
-    const whitelist = storedWhitelist(db, config, [CEX_SOURCE_ID]);
+    // the tracker on the VPS runs with --cex-targets and --bridge-targets
+    const whitelist = storedWhitelist(db, config, [CEX_SOURCE_ID, BRIDGES_SOURCE_ID]);
     const targets = [...whitelist.tokens.values()].filter(({ role, aliasOf }) => role === "target" && !aliasOf).map(({ address }) => address);
     const candidates = findCandidates(db, config, whitelist);
     // final long before any run, so it is not checked against the chain

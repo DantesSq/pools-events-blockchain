@@ -10,8 +10,8 @@ import { copyDatabases, root } from "./live-fixture";
  * the chain at its block, as in the runner's live check, but no runner runs here. It reads a
  * disposable copy, so run it after the soak has stopped; a runner still writing would move the
  * checkpoints under it. Each family's snapshot block is taken as the oldest block its states hold.
- * TRACKER_TARGETS names the sources the run took its targets from (`cex` after `--cex-targets`),
- * comma-separated, `binance` by default: another source's stored rows would widen the pools compared.
+ * TRACKER_TARGETS names the sources the run took its targets from (`cex` after `--cex-targets`,
+ * `cex,bridges` with `--bridge-targets` too), comma-separated, `binance` by default: another source's stored rows would widen the pools compared.
  * Gate: TRACKER_LIVE=1; 5 minutes for the Binance list, more for the CEX one, at most 6,000 requests.
  */
 const live = process.env.TRACKER_LIVE === "1" ? describe : describe.skip;

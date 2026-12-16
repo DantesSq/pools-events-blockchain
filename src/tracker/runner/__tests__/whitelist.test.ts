@@ -3,6 +3,7 @@ import type { Address } from "viem";
 import { ETHEREUM } from "@/chains/ethereum";
 import fixture from "@/sources/binance/__fixtures__/coin-list.json";
 import { BanList } from "@/sources/bans";
+import { bridgeTokensKey } from "@/sources/bridges/read";
 import { FakeRedis } from "@/sources/cex/__fixtures__/fake-redis";
 import { RECORDED_ROWS } from "@/sources/cex/__fixtures__/rows";
 import { migrate } from "../../db/migrate";
@@ -23,6 +24,7 @@ const REKT: Address = "0x4f8b986ecffe7bed5dbeb2b49310fb00ca85a539";
 const CONNECTOR: Address = "0x1111111111111111111111111111111111111111";
 const BANNED: Address = "0x2222222222222222222222222222222222222222";
 const BANNED_LINK: Address = "0x3333333333333333333333333333333333333333";
+const BRIDGED: Address = "0xbdf43ecadc5cef51b7d1772f722e40596bc1788b";
 
 function database() {
   const db = openTrackerDb(":memory:");
@@ -46,6 +48,12 @@ function bans(db: TrackerDb, list: { tokens: Address[]; pools: number[] } | null
   return new BanList({ db, chain: "ETH", read: async () => (value ? JSON.stringify(value) : null) });
 }
 
+/** the bridge list of ETH, as the cex Redis holds it beside cex's own rows */
+function bridgeRow(...addresses: Address[]) {
+  const tokens = addresses.map((address) => ({ address, symbol: "TKN", sources: ["layerzero"] }));
+  return { key: bridgeTokensKey("ETH"), value: JSON.stringify({ v: 1, at: 1, chain: "ETH", tokens }) };
+}
+
 function listedBy(manager: WhitelistManager, source: string): Address[] {
   return [...manager.effective().tokens.values()].filter((token) => token.sources.includes(source)).map((token) => token.address);
 }
@@ -61,11 +69,11 @@ describe("runner whitelist", () => {
   });
 
   /** the real manual list of ETH, and Binance answered from the recorded fixture */
-  async function start(options: { cexTargets?: boolean; binanceTargets?: boolean; connectors?: boolean; banList?: BanList } = {}, db = database()) {
+  async function start(options: { cexTargets?: boolean; binanceTargets?: boolean; bridgeTargets?: boolean; connectors?: boolean; banList?: BanList } = {}, db = database()) {
     spyOn(console, "info").mockImplementation(() => {});
     const warned = spyOn(console, "warn").mockImplementation(() => {});
     const fetched = spyOn(globalThis, "fetch").mockImplementation((async () => Response.json(fixture.response)) as unknown as typeof fetch);
-    const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: false, connectors: false, ...options });
+    const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: false, bridgeTargets: false, connectors: false, ...options });
     manager.stop();
     return { db, manager, fetched, warned };
   }
@@ -123,6 +131,50 @@ describe("runner whitelist", () => {
       expect(listedBy(t.manager, "cex")).toEqual([ACX, REKT]);
       expect(t.warned.mock.calls.map(([line]) => line)).toContain(`[whitelist] cex: the first read was ${status}, starting with the 2 tokens stored before`);
     }
+  });
+
+  it("with bridge targets, applies the bridges' tokens before the first step, alone and beside cex's", async () => {
+    serveCex([...RECORDED_ROWS, bridgeRow(REKT, BRIDGED)]);
+    const alone = await start({ bridgeTargets: true });
+    expect(listedBy(alone.manager, "bridges")).toEqual([REKT, BRIDGED]);
+    expect(listedBy(alone.manager, "cex")).toEqual([]);
+    expect(alone.warned.mock.calls.filter(([line]) => String(line).includes("bridges"))).toEqual([]);
+    mock.restore();
+    const both = await start({ cexTargets: true, bridgeTargets: true });
+    expect(both.manager.effective().tokens.get(BRIDGED)).toMatchObject({ role: "target", sources: ["bridges"] });
+    expect(both.manager.effective().tokens.get(REKT)).toMatchObject({ role: "target", sources: ["bridges", "cex"] });
+  });
+
+  it("starts without bridge tokens when their first read fails and none are stored, and says so", async () => {
+    serveCex(RECORDED_ROWS);
+    const t = await start({ cexTargets: true, bridgeTargets: true });
+    expect(listedBy(t.manager, "bridges")).toEqual([]);
+    expect(listedBy(t.manager, "cex")).toEqual([ACX, REKT]);
+    expect(t.warned.mock.calls.map(([line]) => line)).toContain("[whitelist] bridges: refresh failed, keeping the last known good set");
+    mock.restore();
+    serveCex([], "refuseReads");
+    const unreachable = await start({ bridgeTargets: true });
+    expect(unreachable.manager.effective().tokens.get(WETH)).toMatchObject({ role: "hub" });
+  });
+
+  it("keeps the stored bridge tokens when the list is gone, and ignores them without the flag", async () => {
+    serveCex([bridgeRow(BRIDGED)]);
+    const { db } = await start({ bridgeTargets: true });
+    mock.restore();
+    serveCex([]);
+    const gone = await start({ bridgeTargets: true }, db);
+    expect(listedBy(gone.manager, "bridges")).toEqual([BRIDGED]);
+    mock.restore();
+    const off = await start({}, db);
+    expect(listedBy(off.manager, "bridges")).toEqual([]);
+  });
+
+  it("makes connectors from the bridge tokens too", async () => {
+    const db = database();
+    upsertPools(db, [v2Pair(BRIDGED, CONNECTOR, 1), v2Pair(CONNECTOR, WETH, 2)]);
+    serveCex([bridgeRow(BRIDGED)]);
+    const t = await start({ bridgeTargets: true, connectors: true }, db);
+    expect(listedBy(t.manager, "auto-connector")).toEqual([CONNECTOR]);
   });
 
   it("with connectors, works them out from the lists applied before them, before the first step", async () => {

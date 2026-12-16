@@ -272,6 +272,12 @@ describe("full runner", () => {
       expect(again.stderr).toContain("starting with the 2 tokens stored before");
     } finally { redis.stop(); }
   });
+  it("with --bridge-targets runs on when there are no bridge tokens", async () => {
+    const t = await run([...v2Only, "--bridge-targets"]);
+    expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ status: "completed", bridgeTargets: true, cycles: 1 });
+    expect(t.stderr).toContain("[whitelist] bridges: refresh failed");
+  });
   it("with --publish runs on without a Redis, and ends by itself", async () => {
     const t = await run(["ETH", "--publish", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle");
     expect(t.code).toBe(143);

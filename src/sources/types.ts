@@ -32,6 +32,7 @@ export type TokenRole = (typeof TOKEN_ROLES)[number];
 export const MANUAL_SOURCE_ID = "manual";
 export const BINANCE_SOURCE_ID = "binance";
 export const CEX_SOURCE_ID = "cex";
+export const BRIDGES_SOURCE_ID = "bridges";
 export const AUTO_CONNECTOR_SOURCE_ID = "auto-connector";
 export const BANS_SOURCE_ID = "bans";
 
@@ -65,7 +66,7 @@ export interface TokenEntry {
  * nothing.
  */
 export interface TokenSource {
-  /** "manual" | "binance" | "cex" | "auto-connector" | ... — the provenance key in `whitelist_entries` */
+  /** "manual" | "binance" | "cex" | "bridges" | "auto-connector" | ... — the provenance key in `whitelist_entries` */
   id: string;
   refreshMs: number;
   fetch(chain: NormalizedChain): Promise<TokenEntry[]>;

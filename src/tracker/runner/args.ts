@@ -1,4 +1,4 @@
-export const runnerUsage = "usage: bun --no-env-file src/main.ts <CHAIN> [--discovery-only] [--once] [--migrate] [--cex-targets | --binance-targets] [--connectors] [--bans] [--no-v4] [--no-v3] [--publish] --max-requests=<N> --max-seconds=<N>";
+export const runnerUsage = "usage: bun --no-env-file src/main.ts <CHAIN> [--discovery-only] [--once] [--migrate] [--cex-targets | --binance-targets] [--bridge-targets] [--connectors] [--bans] [--no-v4] [--no-v3] [--publish] --max-requests=<N> --max-seconds=<N>";
 
 /** The time budget is one `setTimeout`, and Bun fires a delay past 2^31 − 1 ms at once. */
 const MAX_SECONDS = Math.floor((2 ** 31 - 1) / 1000);
@@ -11,6 +11,7 @@ export function parseRunnerArgs(args: string[]) {
   let migrate = false;
   let cexTargets = false;
   let binanceTargets = false;
+  let bridgeTargets = false;
   let connectors = false;
   let bans = false;
   let v4 = true;
@@ -23,6 +24,7 @@ export function parseRunnerArgs(args: string[]) {
     if (flag === "--migrate") { migrate = true; continue; }
     if (flag === "--cex-targets") { cexTargets = true; continue; }
     if (flag === "--binance-targets") { binanceTargets = true; continue; }
+    if (flag === "--bridge-targets") { bridgeTargets = true; continue; }
     if (flag === "--connectors") { connectors = true; continue; }
     if (flag === "--bans") { bans = true; continue; }
     if (flag === "--no-v4") { v4 = false; continue; }
@@ -39,8 +41,8 @@ export function parseRunnerArgs(args: string[]) {
   if (maxRequests === undefined || maxSeconds === undefined) throw new Error(runnerUsage);
   if (maxSeconds > MAX_SECONDS) throw new Error(`--max-seconds must be at most ${MAX_SECONDS}: a longer timer would end the run at once`);
   // discovery alone tracks no tokens and no pool state: these flags would do nothing
-  if (discoveryOnly && (cexTargets || binanceTargets || connectors || bans || !v4 || !v3 || publish)) throw new Error(runnerUsage);
+  if (discoveryOnly && (cexTargets || binanceTargets || bridgeTargets || connectors || bans || !v4 || !v3 || publish)) throw new Error(runnerUsage);
   // Binance's list stands in for cex's where there is no cex Redis; cex already reads Binance
   if (cexTargets && binanceTargets) throw new Error(runnerUsage);
-  return { chain, discoveryOnly, once, migrate, cexTargets, binanceTargets, connectors, bans, v4: v4 && !discoveryOnly, v3: v3 && !discoveryOnly, publish, maxRequests, maxSeconds };
+  return { chain, discoveryOnly, once, migrate, cexTargets, binanceTargets, bridgeTargets, connectors, bans, v4: v4 && !discoveryOnly, v3: v3 && !discoveryOnly, publish, maxRequests, maxSeconds };
 }

@@ -165,6 +165,7 @@ bun --no-env-file src/main.ts ETH --cex-targets --max-requests=6000 --max-second
 bun --no-env-file src/main.ts ETH --cex-targets --publish --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/main.ts ETH --cex-targets --connectors --publish --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/main.ts ETH --cex-targets --connectors --bans --publish --max-requests=6000 --max-seconds=3600
+bun --no-env-file src/main.ts ETH --cex-targets --bridge-targets --connectors --bans --publish --max-requests=6000 --max-seconds=3600
 bun --no-env-file src/tools/cex-tokens-probe.ts ETH
 bun --no-env-file src/tools/connectors-probe/main.ts ETH --db=<copy of the database> --save=<prices file>
 bun --no-env-file src/tools/census.ts ETH v4 --max-requests=1800 --max-seconds=900
@@ -185,6 +186,14 @@ venues that project closed are left out by name, since their keys stay forever. 
 fails or answers nothing, the runner starts with the tokens stored before, and with none stored it
 stops. It may not be combined with `--binance-targets`. `cex-tokens-probe.ts` prints what that Redis
 holds per venue and how many pools it would track; it writes nothing.
+
+`--bridge-targets` adds, as targets, every token the bridges of that project carry on this chain,
+whether or not an exchange lists it there (D67). `bridges.service` keeps them as one value,
+`bridges:v1:tokens:<CHAIN>`, in the same Redis (`CEX_REDIS_URL`); it is read with one `GET` before
+the first step and then every 10 minutes. A missing key or a list of another version, chain or shape
+changes nothing, so the tokens stored before stay; a bad address is skipped and counted in the log.
+With none stored the runner warns and goes on without them. It works with and without the other
+target flags.
 
 `--binance-targets` is for test runs without that Redis. It adds every token Binance lists with a contract on this
 chain as a target (about 400 on ETH), so the runner tracks far more pairs than the manual list

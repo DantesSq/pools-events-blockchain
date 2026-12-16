@@ -57,7 +57,7 @@ live("v4 conformance — live", () => {
     const path = join(root, "data", `6e-v4-conformance.ETH.${new Date().toISOString().replaceAll(":", "-")}.json`);
     const report: Record<string, unknown> = { temporaryDatabases: true, maxRequests, followSeconds };
     try {
-      const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: true, connectors: false });
+      const manager = await startWhitelist(db, ETHEREUM, { cexTargets: false, binanceTargets: true, bridgeTargets: false, connectors: false });
       manager.stop();
       const whitelist = manager.effective();
       const { deployment } = resolveV4Venue("uniswap", "ETH");

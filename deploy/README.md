@@ -5,10 +5,13 @@ Three systemd units keep the ETH tracker running and watched, as root, from
 
 - `dex-v3-redis`: Redis on `127.0.0.1:6381` for the `dex:v3:*` contract, with no persistence and
   `noeviction`. 6379 and 6380 belong to other projects; never write to them.
-- `dex-v3-tracker`: `src/main.ts ETH --cex-targets --connectors --bans --publish`. A failure, or the
-  time budget about every 23 days, restarts it 30 s later. `--bans` reads the ban list a consumer
-  keeps at `dex:v3:bans:ETH` in that Redis; until it is written, the tracker warns once a minute and
-  tracks as before.
+- `dex-v3-tracker`: `src/main.ts ETH --cex-targets --bridge-targets --connectors --bans --publish`. A
+  failure, or the time budget about every 23 days, restarts it 30 s later.
+  - `--bridge-targets` reads the list `bridges.service` of dex-cex-arb keeps on 6379. Before the first
+    start with the flag, `redis-cli -p 6379 EXISTS bridges:v1:tokens:ETH` must answer 1; without the
+    list, the tracker warns every 10 minutes and tracks as before.
+  - `--bans` reads the ban list a consumer keeps at `dex:v3:bans:ETH` in `dex-v3-redis`; until it is
+    written, the tracker warns once a minute and tracks as before.
 - `dex-v3-watcher`: `src/watcher/main.ts ETH`, which sends Telegram alerts (see "The watcher").
 
 ## Install or update
