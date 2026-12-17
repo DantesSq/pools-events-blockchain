@@ -235,6 +235,27 @@ export function listPoolsByTokens(
 }
 
 /**
+ * The same rule over the rows added after `version` (a `registryVersion`) only. `NOT INDEXED` leaves
+ * SQLite the rowid to search by: left to itself it takes the primary key and walks the whole family
+ * for a handful of new rows (2026-12-17).
+ */
+export function listPoolsByTokensSince(
+  db: TrackerDb,
+  scope: Pick<PoolScope, "chain" | "family">,
+  tokens: Iterable<Address>,
+  version: number
+): TokenPairPool[] {
+  const list = JSON.stringify([...new Set([...tokens].map((token) => token.toLowerCase()))]);
+  return db
+    .query<TokenPairRow, [number, string, string, string, string]>(
+      `SELECT ${TOKEN_PAIR_COLUMNS} FROM pools NOT INDEXED WHERE rowid > ? AND chain = ? AND family = ? ` +
+        "AND token0 IN (SELECT value FROM json_each(?)) AND token1 IN (SELECT value FROM json_each(?)) ORDER BY rowid"
+    )
+    .all(version, scope.chain, scope.family, list, list)
+    .map(toTokenPairPool);
+}
+
+/**
  * Pools of one family with EITHER token in `tokens`: who a token's pools reach, for the connectors.
  * Each side through its own token index, named: left to itself SQLite takes `pools_source_block`
  * and scans the whole family, about a second for ETH's 540,000 v2 pairs (2026-12-09). A pool with
