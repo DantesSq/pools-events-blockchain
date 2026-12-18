@@ -1,5 +1,6 @@
 import type { V4Protocol } from "../protocol";
 
+import { UNISWAP_V4_BASE } from "./chains/base";
 import { UNISWAP_V4_ETH } from "./chains/ethereum";
 import { UNISWAP_V4_ROBINHOOD } from "./chains/robinhood";
 
@@ -14,5 +15,6 @@ export const UNISWAP_V4: V4Protocol = {
   chains: {
     ETH: [UNISWAP_V4_ETH],
     ROBINHOOD: [UNISWAP_V4_ROBINHOOD],
+    BASE: [UNISWAP_V4_BASE],
   },
 };

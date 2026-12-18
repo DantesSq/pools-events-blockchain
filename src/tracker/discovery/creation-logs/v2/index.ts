@@ -1,7 +1,10 @@
+import type { Address } from "viem";
+import { decodeAerodromePoolCreated } from "@/pools/v2/protocols/aerodrome/events";
 import { resolveV2Venue, type V2Venue } from "@/pools/v2/protocols/registry";
-import type { DiscoveryDeployment } from "../../targets";
-import { assertNever, normalizeAddress, type CreationLog, type DecodedCreation } from "../shared";
 import { decodePairCreated } from "@/pools/v2/protocols/univ2-events";
+import type { DiscoveryDeployment } from "../../targets";
+import type { RegistryRecord } from "../../types";
+import { assertNever, normalizeAddress, type CreationLog, type DecodedCreation } from "../shared";
 
 export function decodeV2Creation(deployment: DiscoveryDeployment, log: CreationLog): DecodedCreation {
   const venue = resolveV2Venue(deployment.target.protocol, deployment.target.chain);
@@ -9,7 +12,7 @@ export function decodeV2Creation(deployment: DiscoveryDeployment, log: CreationL
 
   switch (flavor) {
     case "univ2": return decodeUniV2Creation(deployment, venue, log);
-    case "solidly": throw new Error("Solidly creation logs are not supported yet");
+    case "solidly": return decodeSolidlyCreation(deployment, venue, log);
     default: return assertNever(flavor);
   }
 }
@@ -23,24 +26,41 @@ function decodeUniV2Creation(deployment: DiscoveryDeployment, venue: V2Venue, lo
   if (normalizeAddress(venue.protocol.pairAddress(venue.deployment, token0, token1)) !== pair) {
     throw new Error("PairCreated address differs from the registered CREATE2 derivation");
   }
+  return { pairCount, record: creationRecord(target, pair, token0, token1, log.blockNumber) };
+}
+
+/**
+ * The record has no field for `stable`, and needs none (D71): the flag is in the CREATE2 salt, so
+ * the tokens and the address give it back (`solidlyStableOf`).
+ */
+function decodeSolidlyCreation(deployment: DiscoveryDeployment, venue: V2Venue, log: CreationLog): DecodedCreation {
+  const { target, creationEvent } = deployment;
+  if (normalizeAddress(venue.deployment.factory) !== target.sourceAddress) {
+    throw new Error("Creation decoder requires the registered Solidly factory");
+  }
+  const { token0, token1, stable, pool, poolCount } = decodeAerodromePoolCreated(log, creationEvent.event);
+  if (normalizeAddress(venue.protocol.pairAddress(venue.deployment, token0, token1, stable)) !== pool) {
+    throw new Error("PoolCreated address differs from the registered CREATE2 derivation");
+  }
+  return { pairCount: poolCount, record: creationRecord(target, pool, token0, token1, log.blockNumber) };
+}
+
+function creationRecord(target: DiscoveryDeployment["target"], poolId: Address, token0: Address, token1: Address, createdBlock: bigint): RegistryRecord {
   return {
-    pairCount,
-    record: {
-      chain: target.chain,
-      family: "v2",
-      protocol: target.protocol,
-      sourceAddress: target.sourceAddress,
-      poolId: pair,
-      token0,
-      token1,
-      fee: null,
-      tickSpacing: null,
-      hooks: null,
-      hookFlags: null,
-      isDynamicFee: null,
-      hookClass: null,
-      createdBlock: log.blockNumber,
-      source: "logs",
-    },
+    chain: target.chain,
+    family: "v2",
+    protocol: target.protocol,
+    sourceAddress: target.sourceAddress,
+    poolId,
+    token0,
+    token1,
+    fee: null,
+    tickSpacing: null,
+    hooks: null,
+    hookFlags: null,
+    isDynamicFee: null,
+    hookClass: null,
+    createdBlock,
+    source: "logs",
   };
 }

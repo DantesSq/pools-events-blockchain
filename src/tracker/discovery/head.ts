@@ -20,7 +20,7 @@ import type { BlockRef } from "./types";
 /** By hash costs one request per block, a range page two (logs + head guard): hashes win up to two blocks. */
 export const DISCOVERY_BLOCKS_BY_HASH = 2;
 /**
- * A v2 factory's `allPairsLength` is read once this many blocks have passed since it last matched the
+ * A v2 factory's pool count (`factoryCountCall`) is read once this many blocks have passed since it last matched the
  * registry: in between, a missed pair still shows at the next `PairCreated`, whose count skips it.
  * A chain with faster blocks sets `pairCountEveryBlocks`.
  */
@@ -130,7 +130,7 @@ export class HeadDiscovery {
 
     const v2 = group.members.filter(({ target, deployBlock }) => target.family === "v2" && deployBlock <= page.to &&
       pairCountOwed(this.countMatched.get(target.sourceAddress), page.to, this.countEvery));
-    const read = await readFactoryCounts(this.pool, this.config, v2.map(({ target }) => target.sourceAddress), page.to);
+    const read = await readFactoryCounts(this.pool, this.config, v2.map(({ target }) => target), page.to);
     const counts = new Map(v2.map((deployment, index) => [deployment, read[index]!]));
     await checkPin(this.pool, pin, this.tracker?.headers(), "Discovery pin");
 

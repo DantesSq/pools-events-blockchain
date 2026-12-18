@@ -6,7 +6,7 @@ import type { DiscoveryRunOptions, DiscoveryRunResult, PreparedRun } from "./typ
 import { validateLogPage } from "./validate-page";
 
 export async function runLogs(options: DiscoveryRunOptions, source: BlockOrderedSource, prepared: PreparedRun): Promise<DiscoveryRunResult> {
-  const { db, target, onPage, verify, log = console } = options;
+  const { db, target, onPage, verify, fromIndexer = false, log = console } = options;
   const { pin, parked, gaps, coverageStream, logCoverageStream, pinStream, result } = prepared;
   const firstGap = gaps[0];
 
@@ -30,7 +30,7 @@ export async function runLogs(options: DiscoveryRunOptions, source: BlockOrdered
         const flagged = target.family !== "v2" ? flagDiscoveryDiscrepancies(db, target, range, page.records) : [];
         const inserted = upsertPools(db, page.records);
         recordCoverage(db, coverageStream, range);
-        recordCoverage(db, logCoverageStream, range);
+        if (!fromIndexer) recordCoverage(db, logCoverageStream, range);
         return { inserted, flagged };
       })();
       result.inserted += committed.inserted;

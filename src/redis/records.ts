@@ -3,7 +3,8 @@ import type { V3TrackedState } from "@/tracker/v3/state";
 import type { V4TrackedState } from "@/tracker/v4/state";
 import type { TickBand } from "@/tracker/clmm/band";
 import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
-import { CONTRACT_VERSION, type StreamId, type WireListedToken, type WireToken, type WireV2Pool, type WireV3Pool, type WireV4Pool } from "./contract";
+import type { FactoryFee } from "@/tracker/v2/fees/factory-fees";
+import { CONTRACT_VERSION, type StreamId, type WireListedToken, type WireSolidlyPool, type WireToken, type WireV2Pool, type WireV3Pool, type WireV4Pool } from "./contract";
 
 /** what a record says of a pool that its state does not: from the registry, the protocol and the token catalog */
 export type PoolFacts = {
@@ -30,6 +31,13 @@ export function v2Record(facts: PoolFacts, state: V2TrackedState, feeBps: number
   return {
     ...base(facts, state.blockNumber), family: "v2", factory: facts.source,
     reserve0: String(state.reserve0), reserve1: String(state.reserve1), feeBps,
+  };
+}
+
+export function solidlyRecord(facts: PoolFacts, state: V2TrackedState, fee: FactoryFee): WireSolidlyPool {
+  return {
+    ...base(facts, state.blockNumber), family: "solidly", factory: facts.source,
+    reserve0: String(state.reserve0), reserve1: String(state.reserve1), stable: fee.stable, feeBps: fee.feeBps,
   };
 }
 

@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import { zeroAddress, type Address } from "viem";
-import { V2_PROTOCOLS } from "@/pools/v2/protocols/registry";
+import { resolveV2Venue } from "@/pools/v2/protocols/registry";
 import { resolveV3Venue } from "@/pools/v3/protocols/registry";
 import { DYNAMIC_FEE_FLAG } from "@/pools/v4/core/abi";
 import { BEFORE_SWAP_FLAG, BEFORE_SWAP_RETURNS_DELTA_FLAG } from "@/pools/v4/core/hooks";
 import { decodeCreationLog } from "../creation-logs";
 import type { CreationLog } from "../creation-logs/shared";
 import { discoveryDeployments } from "../targets";
-import { address, hash, initializeLog, pairLog, pancakeV3, poolCreatedLog, recordedV4, sushiV3, v2, v3, v4 } from "./creation-fixtures";
+import { address, aerodromeV2, hash, initializeLog, pairLog, pancakeV3, poolCreatedLog, recordedV4, solidlyPoolLog, sushiV3, v2, v3, v4 } from "./creation-fixtures";
 
 describe("creation decoder envelope", () => {
   const invalid: [string, Partial<CreationLog>][] = [
@@ -42,15 +42,35 @@ describe("v2 creation decoder", () => {
     const unregistered = { ...v2, target: { ...v2.target, sourceAddress: address(999) } };
     expect(() => decodeCreationLog(unregistered, { ...pairLog(), address: address(999) })).toThrow("registered UniV2 factory");
   });
-  it("explicitly refuses Solidly without interpreting its event as UniV2", () => {
-    // Temporarily change the descriptor, then restore it; module mocks would leak into other suites.
-    const descriptor = Object.getOwnPropertyDescriptor(V2_PROTOCOLS.uniswap, "flavor")!;
-    try {
-      Object.defineProperty(V2_PROTOCOLS.uniswap, "flavor", { ...descriptor, value: "solidly" });
-      expect(() => decodeCreationLog(v2, pairLog())).toThrow("Solidly creation logs are not supported yet");
-    } finally {
-      Object.defineProperty(V2_PROTOCOLS.uniswap, "flavor", descriptor);
-    }
+});
+
+describe("Solidly creation decoder", () => {
+  for (const stable of [false, true]) it(`checks CREATE2 with stable ${stable} and retains the count`, () => {
+    const decoded = decodeCreationLog(aerodromeV2, solidlyPoolLog({ stable, poolCount: 17n }));
+    const venue = resolveV2Venue("aerodrome", "BASE");
+    expect(decoded.pairCount).toBe(17n);
+    expect(decoded.record).toMatchObject({ ...aerodromeV2.target, source: "logs", createdBlock: aerodromeV2.deployBlock,
+      poolId: venue.protocol.pairAddress(venue.deployment, address(1), address(2), stable).toLowerCase() as Address,
+      token0: address(1), token1: address(2), fee: null, hooks: null, hookClass: null });
+  });
+  it("refuses the other curve's address: the two pools of a pair differ", () => {
+    const venue = resolveV2Venue("aerodrome", "BASE");
+    const stablePool = venue.protocol.pairAddress(venue.deployment, address(1), address(2), true);
+    expect(() => decodeCreationLog(aerodromeV2, solidlyPoolLog({ stable: false, pool: stablePool }))).toThrow("CREATE2");
+  });
+  for (const [name, options] of [
+    ["zero token", { token0: zeroAddress }], ["equal tokens", { token1: address(1) }],
+    ["unsorted tokens", { token0: address(3) }], ["zero count", { poolCount: 0n }],
+  ] as const) it(`rejects ${name}`, () => {
+    expect(() => decodeCreationLog(aerodromeV2, solidlyPoolLog(options))).toThrow("Invalid PoolCreated");
+  });
+  it("refuses Uniswap's PairCreated from the factory, and its own event from Uniswap's", () => {
+    expect(() => decodeCreationLog(aerodromeV2, { ...pairLog(), address: aerodromeV2.target.sourceAddress, blockNumber: aerodromeV2.deployBlock })).toThrow();
+    expect(() => decodeCreationLog(v2, { ...solidlyPoolLog(), address: v2.target.sourceAddress, blockNumber: v2.deployBlock })).toThrow();
+  });
+  it("refuses an unregistered factory", () => {
+    const unregistered = { ...aerodromeV2, target: { ...aerodromeV2.target, sourceAddress: address(999) } };
+    expect(() => decodeCreationLog(unregistered, { ...solidlyPoolLog(), address: address(999) })).toThrow("registered Solidly factory");
   });
 });
 

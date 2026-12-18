@@ -15,9 +15,10 @@ describe("the events of a tip read", () => {
   });
 
   it("leave out the families a chain has not registered", () => {
-    const base = new Set(tipEvents("BASE").map((event) => toEventSelector(event)));
-    const registered = new Set(discoveryDeployments("BASE").map(({ target }) => target.family));
-    expect(base.has(toEventSelector(UNIV2_SYNC_EVENT))).toBe(true);
-    expect(base.has(toEventSelector(POOL_STATE_EVENTS[0]!))).toBe(registered.has("v4"));
+    const selectors = new Set(tipEvents("BSC").map((event) => toEventSelector(event)));
+    expect(discoveryDeployments("BSC").map(({ target }) => target.family)).toEqual(["v2"]);
+    expect(selectors.has(toEventSelector(UNIV2_SYNC_EVENT))).toBe(true);
+    expect(selectors.has(toEventSelector(POOL_STATE_EVENTS[0]!))).toBe(false);
+    expect(selectors.size).toBe(2);
   });
 });

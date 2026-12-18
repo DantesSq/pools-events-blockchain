@@ -16,6 +16,7 @@ const banList = { v: 1, complete: true, tokens: [tokenBan], pools: [v2Ban, v4Ban
 const token = { address: "0x01", decimals: 18, symbol: null };
 const base = { v: 1, chain: "ETH", stream: "v2", id: "0xaa", protocol: "uniswap", token0: token, token1: token, block: 9 };
 const v2 = { ...base, family: "v2", factory: "0xfa", reserve0: "1", reserve1: "2", feeBps: 30 };
+const solidly = { ...base, protocol: "aerodrome", family: "solidly", factory: "0xfa", reserve0: "1", reserve1: "2", stable: true, feeBps: 5 };
 const ticks = { sqrtPriceX96: "1", tick: -5, liquidity: "0", tickSpacing: 60, band: { lower: -120, upper: 120 }, ticks: [[-60, "-7"]] };
 const v3 = { ...base, ...ticks, stream: "v3", family: "v3", factory: "0xfa", fee: 3000 };
 const v4 = { ...base, ...ticks, stream: "v4:0xma", family: "v4", poolManager: "0xma", hooks: "0x0000000000000000000000000000000000000000", lpFee: 3000, protocolFee: 0 };
@@ -40,7 +41,13 @@ describe("dex:v3 contract", () => {
   });
 
   it("reads each family's record back", () => {
-    for (const record of [v2, v3, v4]) expect(parsePool(JSON.stringify(record))).toEqual(record as never);
+    for (const record of [v2, solidly, v3, v4]) expect(parsePool(JSON.stringify(record))).toEqual(record as never);
+  });
+
+  it("refuses a solidly record without its curve or fee, so it is never read as a Uniswap pair", () => {
+    for (const value of [{ ...solidly, stable: undefined }, { ...solidly, stable: 1 }, { ...solidly, feeBps: "5" }, { ...solidly, reserve1: undefined }]) {
+      expect(parsePool(JSON.stringify(value))).toBeNull();
+    }
   });
 
   it("refuses what is missing, foreign or malformed", () => {

@@ -9,6 +9,8 @@ export type DiscoveryRunOptions = {
   target: DiscoveryTarget;
   deployBlock: bigint;
   rescan?: boolean;
+  /** Log pages read from an indexer's copy of the chain: they earn discovery coverage but no log coverage, so a rescan still reads their blocks from the chain. */
+  fromIndexer?: boolean;
   onPage?: (progress: { pages: number; seen: number; cursor: string }) => void;
   // Failed final verification keeps the pin parked; already validated log pages remain covered.
   verify?: (pin: BlockRef) => Promise<boolean>;

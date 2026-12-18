@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Address, Hash } from "viem";
+import { resolveV2Venue } from "@/pools/v2/protocols/registry";
 import { listCheckpoints } from "../../db/repositories/checkpoints";
 import { upsertPools } from "../../db/repositories/pools";
 import type { RegistryRecord } from "../../discovery/types";
@@ -250,6 +251,40 @@ describe("v2 workflow", () => {
     expect(step).toMatchObject({ kind: "polled", pairs: { eligible: 3, waiting: 0 } });
     expect("filling" in step && step.filling).toBeFalsy();
     expect(run.workflow.stream!.statuses().size).toBe(2);
+  });
+
+  it("on Base reads an Aerodrome pool's fee in the step that first reads its reserves, and after a restart in the first step that reads the tip", async () => {
+    const [weth, usdc]: Address[] = ["0x4200000000000000000000000000000000000006", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"];
+    const { deployment } = resolveV2Venue("aerodrome", "BASE");
+    const volatile: RegistryRecord = {
+      ...record(WETH, USDC), chain: "BASE", protocol: "aerodrome", sourceAddress: deployment.factory.toLowerCase() as Address,
+      poolId: "0xcdac0d6c6c59727a65f871236188350531885c43", token0: weth!, token1: usdc!,
+    };
+    const t = chainHarness(branch(12));
+    const config = { ...t.config, chain: "BASE" as const, blockTimeMs: 200, checkpointIntervalBlocks: 3, stateGapThresholdBlocks: 5 };
+    const x = { ...t, db: registryDb([volatile]), config, syncs: new Map() };
+    t.onLogs(() => []);
+    const asked: (string | undefined)[][] = [];
+    t.onMulticall(({ contracts }) => {
+      asked.push(contracts.map(({ functionName }) => functionName));
+      return contracts.map(({ functionName }) => ({ status: "success", result: functionName === "getFee" ? 30n : [1n, 2n, 0n] }));
+    });
+    const hubs = whitelist([[weth!, "hub"], [usdc!, "hub"]]);
+    const run = start(x);
+    expect(await cycle(run, hubs)).toMatchObject({ kind: "snapshotted", pairs: { admitted: 1 } });
+    expect(asked).toEqual([["getReserves"], ["getFee"]]);
+    expect(run.workflow.fees.get(volatile.poolId)).toEqual({ stable: false, feeBps: 30 });
+    t.setAll(branch(13));
+    await cycle(run, hubs);
+    expect(asked).toHaveLength(2);
+
+    const restarted = start(x);
+    expect(await cycle(restarted, hubs)).toMatchObject({ kind: "restored" });
+    expect(restarted.workflow.fees.get(volatile.poolId)).toBeUndefined();
+    t.setAll(branch(14));
+    expect(await cycle(restarted, hubs)).toMatchObject({ kind: "polled", poll: { kind: "processed" } });
+    expect(asked).toEqual([["getReserves"], ["getFee"], ["getFee"]]);
+    expect(restarted.workflow.fees.get(volatile.poolId)).toEqual({ stable: false, feeBps: 30 });
   });
 
   for (const interval of [undefined, 0, 1.5]) it(`refuses checkpoint interval ${interval}`, () => {

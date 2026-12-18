@@ -10,6 +10,7 @@ import { WriterLock } from "@/tracker/db/writer-lock";
 import { address, initializeLog, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
 import { decodeCreationLog } from "@/tracker/discovery/creation-logs";
 import { discoveryStreamId } from "@/tracker/discovery/run";
+import { findDiscoveryDeployment } from "@/tracker/discovery/targets";
 
 const root = resolve(import.meta.dir, "../../..");
 const script = join(root, "src/tools/discover.ts");
@@ -20,10 +21,11 @@ const fakeKey = "offline-discovery-test-key";
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
 function directory() { const path = mkdtempSync(join(tmpdir(), "discovery-cli-")); directories.push(path); return path; }
 
-async function run(args = defaults, scenario = "success", cwd = directory()) {
+async function run(args = defaults, scenario = "success", cwd = directory(), envioToken = "") {
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, script, ...args], {
-    cwd, env: { ...process.env, TRACKER_LIVE: "0", GRAPH_API_KEY: fakeKey,
-      DISCOVERY_TEST_SCENARIO: scenario, DISCOVERY_TEST_FAMILY: args[1] ?? "v4" }, stdout: "pipe", stderr: "pipe",
+    cwd, env: { ...process.env, TRACKER_LIVE: "0", GRAPH_API_KEY: fakeKey, ENVIO_TOKEN: envioToken,
+      DISCOVERY_TEST_SCENARIO: scenario, DISCOVERY_TEST_FAMILY: args[1] ?? "v4", DISCOVERY_TEST_CHAIN: args[0] ?? "" },
+    stdout: "pipe", stderr: "pipe",
   });
   const timeout = setTimeout(() => child.kill("SIGKILL"), 10_000);
   try {
@@ -49,6 +51,7 @@ describe("discovery CLI arguments", () => {
     ["ETH", "v3", "uniswap", "--source=subgraph", "--max-requests=100", "--max-seconds=20"],
     [...defaults, "--max-requests=10"], [...defaults, "--source=subgraph"], [...defaults, "--rescan"],
     [...defaults, "--unknown=1"], defaults.filter((flag) => !flag.startsWith("--max-seconds")),
+    [...defaults, "--max-range=0"], [...defaults, "--max-range=5", "--max-range=6"],
     ...["0", "-1", "1.5", "1e3", "9007199254740992"].map((n) => [...defaults.slice(0, -2), `--max-requests=${n}`, "--max-seconds=20"]),
     [...defaults.slice(0, -2), "--max-requests=10", "--max-seconds=9007199254740991"],
     ["UNKNOWN", ...defaults.slice(1)], ["ETH", "v4", "unknown", ...defaults.slice(3)],
@@ -57,6 +60,57 @@ describe("discovery CLI arguments", () => {
   for (const args of invalid) it(`rejects ${JSON.stringify(args)} before side effects`, async () => {
     const t = await run(args);
     expect(t.code).toBe(1); expect(t.stderr.length).toBeGreaterThan(0); expect(readdirSync(t.cwd)).toEqual([]);
+  });
+
+  const budgets = ["--max-requests=100", "--max-seconds=20"];
+  const hyperSyncRefusals: [string, string[], string][] = [
+    ["a chain with no HyperSync address", ["ETH", "v4", "uniswap", "--source=hypersync", ...budgets], "offline-envio-token"],
+    ["a run with no token", ["BASE", "v3", "uniswap", "--source=hypersync", ...budgets], ""],
+    ["a log rescan", ["BASE", "v3", "uniswap", "--source=hypersync", "--rescan", ...budgets], "offline-envio-token"],
+    ["two sources", ["BASE", "v3", "uniswap", "--source=hypersync", "--source=logs", ...budgets], "offline-envio-token"],
+  ];
+  for (const [name, args, token] of hyperSyncRefusals) it(`refuses HyperSync for ${name} before side effects`, async () => {
+    const t = await run(args, "success", directory(), token);
+    expect(t.code).toBe(1); expect(t.stderr.length).toBeGreaterThan(0); expect(readdirSync(t.cwd)).toEqual([]);
+    expect(t.stdout + t.stderr).not.toContain("offline-envio-token");
+  });
+});
+
+describe("discovery CLI HyperSync execution", () => {
+  const token = "offline-envio-token";
+  const baseV3 = findDiscoveryDeployment("BASE", "v3", "uniswap");
+  const whole = [{ from: String(baseV3.deployBlock), to: String(baseV3.deployBlock + 9n) }];
+  const args = ["BASE", "v3", "uniswap", "--source=hypersync", "--max-requests=200", "--max-seconds=20"];
+
+  it("loads HyperSync's pages, samples them against the chain, and leaves log coverage for a rescan to earn", async () => {
+    const t = await run(args, "success", directory(), token);
+    expect(t.code).toBe(0); expect(t.stderr).toBe("");
+    expect(t.report).toMatchObject({ chain: "BASE", family: "v3", mode: "hypersync", status: "completed", parkedPin: null,
+      registryCount: 2, flagged: 0, hyperSyncRequests: 2, subgraphRequests: 0, coverage: whole, logCoverage: [],
+      result: { pages: 2, seen: 2, inserted: 2, rejected: 0 } });
+    expect(t.report.sampledWindows).toHaveLength(6);
+    expect(t.report.sampledWindows.every((window: any) => !window.missing.length && !window.extra.length)).toBe(true);
+    expect(t.report.sent).toBe(t.audit.length);
+    expect(t.report.rpcRequests + t.report.hyperSyncRequests).toBe(t.report.sent);
+    expect(t.audit.filter((entry) => entry.method === "hypersync_query")).toHaveLength(2);
+    expect(t.stdout + JSON.stringify(t.report)).not.toContain(token);
+
+    const rescan = await run(["BASE", "v3", "uniswap", "--source=logs", "--rescan", "--max-requests=200", "--max-seconds=20"], "success", t.cwd);
+    expect(rescan.code).toBe(0);
+    expect(rescan.report).toMatchObject({ mode: "logs", status: "completed", registryCount: 2, flagged: 0, hyperSyncRequests: 0,
+      logCoverage: whole, result: { pages: 2, inserted: 0 } });
+  });
+  it("fails the run when a sampled window holds a pool HyperSync left out", async () => {
+    const t = await run(args, "hypersync-missing", directory(), token);
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "unverified", registryCount: 1, logCoverage: [] });
+    expect(t.report.sampledWindows.some((window: any) => window.missing.length === 1)).toBe(true);
+  });
+  it("stops between HyperSync answers at the time budget", async () => {
+    const t = await run([...args.slice(0, -1), "--max-seconds=1"], "hypersync-slow", directory(), token);
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "stopped", stopReason: "time-budget", logCoverage: [] });
+    expect(t.report.parkedPin).not.toBeNull(); expect(t.report.sent).toBe(t.audit.length);
   });
 });
 
@@ -75,6 +129,18 @@ describe("discovery CLI log execution", () => {
     const second = await run(defaults, "success", t.cwd);
     expect(second.report).toMatchObject({ status: "up-to-date", result: { pages: 0, inserted: 0 } });
     expect(second.audit.slice(t.audit.length).some((entry) => entry.method === "eth_getLogs")).toBe(false);
+  });
+
+  it("reads pages of --max-range blocks in place of the chain's own limit, and says so in the report", async () => {
+    // the fixture's endpoints serve 5 blocks of an address filter, and the pin is 10 blocks in
+    expect((await run()).report.maxRange).toBe(10_000);
+    const t = await run([...defaults, "--max-range=2"]);
+    expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ status: "completed", maxRange: 2, result: { pages: 5, seen: 2, inserted: 2 } });
+    expect(t.audit.filter((entry) => entry.method === "eth_getLogs")).toHaveLength(5);
+    // a wider limit than an endpoint was measured at changes nothing: the measured range holds
+    const wide = await run([...defaults, "--max-range=1000000"]);
+    expect(wide.report).toMatchObject({ status: "completed", maxRange: 1_000_000, result: { pages: 2 } });
   });
 
   it("stops at a batch-member budget and resumes the same pin from committed coverage", async () => {

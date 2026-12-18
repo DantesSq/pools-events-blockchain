@@ -9,6 +9,7 @@ import type { BlockInterval } from "../../logs/intervals";
 import type { BlockOrderedSource, BlockRef, DiscoveryPage } from "../types";
 
 export const v2 = findDiscoveryDeployment("ETH", "v2", "uniswap");
+export const aerodromeV2 = findDiscoveryDeployment("BASE", "v2", "aerodrome");
 export const v3 = findDiscoveryDeployment("ETH", "v3", "uniswap");
 export const sushiV3 = findDiscoveryDeployment("ETH", "v3", "sushiswap");
 export const pancakeV3 = findDiscoveryDeployment("ETH", "v3", "pancakeswap");
@@ -36,13 +37,26 @@ export function pairLog(options: { deployment?: DiscoveryDeployment; token0?: Ad
     data: encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [pair, options.pairCount ?? 1n]) };
 }
 
+/** A Solidly factory's `PoolCreated`; the pool is the CREATE2 address of `stable` unless one is given. */
+export function solidlyPoolLog(options: { token0?: Address; token1?: Address; stable?: boolean; pool?: Address; poolCount?: bigint;
+  blockNumber?: bigint; logIndex?: number } = {}): CreationLog {
+  const token0 = options.token0 ?? address(1);
+  const token1 = options.token1 ?? address(2);
+  const stable = options.stable ?? false;
+  const venue = resolveV2Venue(aerodromeV2.target.protocol, "BASE");
+  const pool = options.pool ?? venue.protocol.pairAddress(venue.deployment, token0, token1, stable);
+  return { ...envelope(aerodromeV2, options.blockNumber), logIndex: options.logIndex ?? 0,
+    topics: encodeEventTopics({ abi: [aerodromeV2.creationEvent.event], eventName: "PoolCreated", args: { token0, token1, stable } }) as CreationLog["topics"],
+    data: encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [pool, options.poolCount ?? 1n]) };
+}
+
 export function poolCreatedLog(options: { deployment?: DiscoveryDeployment; token0?: Address; token1?: Address; fee?: number;
   tickSpacing?: number; pool?: Address; blockNumber?: bigint; logIndex?: number } = {}): CreationLog {
   const deployment = options.deployment ?? v3;
   const token0 = options.token0 ?? address(1);
   const token1 = options.token1 ?? address(2);
   const fee = options.fee ?? 500;
-  const venue = resolveV3Venue(deployment.target.protocol, "ETH");
+  const venue = resolveV3Venue(deployment.target.protocol, deployment.target.chain);
   const pool = options.pool ?? venue.protocol.poolAddress(venue.deployment, token0, token1, fee);
   return { ...envelope(deployment, options.blockNumber), logIndex: options.logIndex ?? 0,
     topics: encodeEventTopics({ abi: [deployment.creationEvent.event], eventName: "PoolCreated", args: { token0, token1, fee } }) as CreationLog["topics"],

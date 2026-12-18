@@ -1,11 +1,11 @@
 import { getChainConfig } from "@/chains";
-import { UNIV2_FACTORY_ABI } from "@/pools/v2/protocols/univ2-abi";
 import { migrateWithConsent } from "@/tracker/db/migrate";
 import { openTrackerDb } from "@/tracker/db/open";
 import { WriterLock } from "@/tracker/db/writer-lock";
 import { getCoverage } from "@/tracker/db/repositories/coverage";
 import { getCursor } from "@/tracker/db/repositories/cursors";
 import { countPools, listPoolIds, upsertPools } from "@/tracker/db/repositories/pools";
+import { factoryCountCall } from "@/tracker/discovery/factory-count-call";
 import { findDeficitSteps } from "@/tracker/discovery/reconcile";
 import { LogDiscoverySource } from "@/tracker/discovery/log-source";
 import { discoveryPinStreamId, discoveryStreamId } from "@/tracker/discovery/run";
@@ -15,7 +15,7 @@ import { RangeLogSource } from "@/tracker/logs/source";
 import { createRpcPool } from "@/tracker/providers/pool";
 
 /**
- * Repairs a v2 registry whose count is short of `allPairsLength()`: bisects to the exact blocks
+ * Repairs a v2 registry whose count is short of the factory's (`factoryCountCall`): bisects to the exact blocks
  * where pairs are missing (see `reconcile.ts`), reads those blocks' `PairCreated` logs, inserts
  * the pairs with `source = 'logs'`, and recounts.
  *
@@ -50,11 +50,11 @@ if (upTo === undefined) {
   process.exit(1);
 }
 
-const allPairsLengthAt = (blockNumber: bigint) =>
+const factoryCountAt = (blockNumber: bigint) =>
   pool.use({ role: "state", needsArchive: true }, (client) =>
-    client.readContract({ address: target.sourceAddress, abi: UNIV2_FACTORY_ABI, functionName: "allPairsLength", blockNumber })
+    client.readContract({ ...factoryCountCall(target), blockNumber })
   );
-const deficitAt = async (block: bigint) => (await allPairsLengthAt(block)) - BigInt(countPools(db, target, block));
+const deficitAt = async (block: bigint) => (await factoryCountAt(block)) - BigInt(countPools(db, target, block));
 
 console.log(`v2 ${protocolId} on ${config.chain}, blocks ${deployment.deployBlock}..${upTo}`);
 console.log(`deficit before: ${await deficitAt(upTo)}\n`);
@@ -87,7 +87,7 @@ for (const step of steps) {
 
 const after = await deficitAt(upTo);
 console.log(`\ndeficit after: ${after} → ${after === 0n ? "COMPLETE" : "STILL SHORT"}`);
-console.log(`allPairsLength() = ${await allPairsLengthAt(upTo)}, registry = ${countPools(db, target, upTo)}`);
+console.log(`factory count = ${await factoryCountAt(upTo)}, registry = ${countPools(db, target, upTo)}`);
 db.close();
 writerLock.release();
 process.exit(after === 0n ? 0 : 2);

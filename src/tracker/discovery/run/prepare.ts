@@ -7,7 +7,7 @@ import type { DiscoveryRunOptions, DiscoveryRunResult, PreparedRun } from "./typ
 export async function prepareRun(options: DiscoveryRunOptions): Promise<PreparedRun> {
   const { db, source, target, deployBlock, rescan = false, verify } = options;
   const blockOrdered = source.id === "logs";
-  if (rescan && !blockOrdered) throw new Error("Rescan requires a log discovery source");
+  if (rescan && (!blockOrdered || options.fromIndexer)) throw new Error("Rescan requires a log discovery source on the chain's own endpoints");
   if (blockOrdered && target.family === "v2" && !verify) throw new Error("V2 log discovery requires a final registry count check");
 
   const coverageStream = discoveryStreamId(target);

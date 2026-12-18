@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Address } from "viem";
+import { resolveV2Venue } from "@/pools/v2/protocols/registry";
 import { openTrackerDb } from "../../db/open";
 import { migrate } from "../../db/migrate";
 import { getCoverage, recordCoverage } from "../../db/repositories/coverage";
@@ -11,7 +12,8 @@ import { discoveryStreamId, runDiscovery } from "../run";
 import { SubgraphDiscoverySource, SubgraphUnhealthyError } from "../subgraph-source";
 
 const addr = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as Address;
-const FACTORY = addr(0xfac);
+const VENUE = resolveV2Venue("uniswap", "ETH");
+const FACTORY = VENUE.deployment.factory.toLowerCase() as Address;
 const TARGET: DiscoveryTarget = { chain: "ETH", family: "v2", protocol: "uniswap", sourceAddress: FACTORY };
 const DEPLOY = 100n;
 const HEAD = 10_000n;
@@ -24,13 +26,13 @@ interface Row {
   token1: { id: string };
   createdAtBlockNumber: string;
 }
-/** pair #n: created at block 100+n, tokens sorted */
-const pair = (n: number): Row => ({
-  id: addr(0x1000 + n),
-  token0: { id: addr(1) },
-  token1: { id: addr(2 + n) },
-  createdAtBlockNumber: String(100 + n),
-});
+/** the factory's real pairs of token 1 with 64 others, by address: a row's id is checked against CREATE2 */
+const PAIRS = Array.from({ length: 64 }, (_, k) => {
+  const [token0, token1] = [addr(1), addr(2 + k)];
+  return { id: VENUE.protocol.pairAddress(VENUE.deployment, token0, token1).toLowerCase(), token0: { id: token0 }, token1: { id: token1 } };
+}).sort((a, b) => (a.id < b.id ? -1 : 1));
+/** pair #n: created at block 100+n, tokens sorted, ids ascending with n */
+const pair = (n: number): Row => ({ ...PAIRS[n]!, createdAtBlockNumber: String(100 + n) });
 
 /** An in-memory subgraph that honours the pin, `id_gt`, the block filter and `first`. */
 function fakeSubgraph(rows: Row[], overrides: { indexed?: bigint; errors?: boolean; fields?: string[] } = {}) {
@@ -153,7 +155,7 @@ describe("runDiscovery", () => {
     const row = t.db.query("SELECT * FROM pools ORDER BY pool_id LIMIT 1").get() as Record<string, unknown>;
     expect(row).toMatchObject({
       chain: "ETH", family: "v2", protocol: "uniswap", source_address: FACTORY, pool_id: pair(0).id,
-      token0: addr(1), token1: addr(2), fee: null, hook_class: null, created_block: 100, source: "subgraph",
+      token0: addr(1), token1: pair(0).token1.id, fee: null, hook_class: null, created_block: 100, source: "subgraph",
     });
   });
 
@@ -207,10 +209,13 @@ describe("runDiscovery", () => {
   it("REJECTS malformed rows, logs them, and then refuses to claim coverage", async () => {
     const unsorted = { ...pair(1), token0: { id: addr(9) }, token1: { id: addr(3) } };
     const checksummed = { ...pair(2), id: "0xABCDEF0000000000000000000000000000000001" };
-    const t = setup([pair(0), unsorted, checksummed, pair(3)], { pageSize: 10 });
+    // a real pair of this factory under the tokens of another: the address is not CREATE2 of these two
+    const mislabelled = { ...pair(4), token1: pair(5).token1 };
+    const foreign = { ...pair(6), id: addr(0x1000) };
+    const t = setup([pair(0), unsorted, checksummed, pair(3), mislabelled, foreign], { pageSize: 10 });
     const result = await t.run();
 
-    expect(result).toMatchObject({ status: "incomplete", seen: 4, inserted: 2, rejected: 2 });
+    expect(result).toMatchObject({ status: "incomplete", seen: 6, inserted: 2, rejected: 4 });
     expect(countPools(t.db, scope)).toBe(2);
     expect(getCoverage(t.db, discoveryStreamId(TARGET))).toEqual([]);
   });

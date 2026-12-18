@@ -57,8 +57,8 @@ advances processing on its own.
   Redis; `binance/` for test runs only; bridge lists later) with roles and guards.
 - `tokens/`: decimals and symbol of every whitelisted token, read from the token once and kept in
   the `tokens` table.
-- `v2/`: the v2 family: `Sync` state, reserve snapshots, pair selection, and the workflow that runs
-  them once per head update.
+- `v2/`: the v2 family: `Sync` state, reserve snapshots, pair selection, the fees a factory sets per
+  pool (`fees/`), and the workflow that runs them once per head update.
 - `v4/`: PoolManager state kept from `Swap`, `ModifyLiquidity` and `ProtocolFeeUpdated` logs, with
   a tick band per pool; the StateView snapshot reader, the band rule, pool selection, and the
   workflow that runs them once per head update. It runs unless `--no-v4`.
@@ -129,7 +129,8 @@ end decides its place:
 
 Each deployment commits its part of the page on its own: records, both coverage streams and, for
 v2, the check that the `PairCreated` counts run without a gap up to the registry's count to the
-page's end. A factory's `allPairsLength` at the page's end must equal that count too; it is read
+page's end. A factory's own count at the page's end (`allPairsLength`, or a Solidly factory's
+`allPoolsLength`) must equal that count too; it is read
 once 128 blocks have passed since it last matched, so at start and after a failed check on every
 cycle until it matches (D54). A rejected log or a failed check withholds only
 that deployment (`incomplete`, read again next cycle); the others commit and the runner goes on.
@@ -181,8 +182,25 @@ bun --no-env-file src/tools/discover.ts ETH v3 pancakeswap --max-requests=5000 -
 bun --no-env-file src/tools/discover.ts ETH v2 uniswap --source=logs --max-requests=300 --max-seconds=600
 ```
 
-`discover` catches up one deployment the runner reports as `waiting`. v3 has no subgraph, so it
-reads `PoolCreated` logs; a deployment that declares one needs `--source=logs` for a log catch-up.
+`discover` catches up one deployment the runner reports as `waiting`. ETH's v3 has no subgraph, so
+it reads `PoolCreated` logs; a deployment that declares one (Uniswap v2 and v3 on Base, D74) needs
+`--source=logs` for a log catch-up.
+`--max-range=<blocks>` replaces the chain's `getLogs.maxRange` for this run's log pages: Base's is
+500, sized for every family's events at once, while one factory's creation events come 10,000
+blocks at a time. An endpoint's measured range for an address filter still caps each page.
+
+`--source=hypersync` is for a long history (D73): the same log scan, with its pages read from
+Envio's HyperSync, which answers with about a thousand creation logs at a time however many blocks
+they span. It needs a free API token in `ENVIO_TOKEN` (kept in `.es.env`, so the command starts
+with `bun --env-file=.es.env`) and serves 15 answers a minute. The chain still decides: every v2
+page is held to the factory's count, and six sampled windows are compared with logs read over RPC,
+so give those windows their range with `--max-range`. Its pages earn no log coverage: a later
+`--source=logs --rescan` reads every block from the chain's endpoints, which is the repair when a
+sampled window disagrees.
+
+```sh
+bun --env-file=.es.env src/tools/discover.ts BASE v3 uniswap --source=hypersync --max-range=10000 --max-requests=8000 --max-seconds=14400
+```
 
 `--cex-targets` adds, as targets, every token an exchange of the CEX project lists with a contract
 on this chain, whatever its deposits' state (D45). They are read from that project's Redis on the
@@ -282,6 +300,12 @@ such step, so `--once` publishes nothing. `src/redis/contract.ts` says what is w
 it; it imports nothing, so a consumer copies it.
 - Only a pool that can be priced has a record: `synced`, with liquidity, of a known fee, and with both
   tokens' decimals known. The others stay tracked and get one when that changes.
+- A pool whose fee the factory sets per pool (Aerodrome's v2 on Base, D71) is written as family
+  `solidly`, in the `v2` stream, with its curve (`stable`) and `feeBps`. The v2 workflow reads
+  `factory.getFee(pool, stable)` for all of them once a minute (`src/tracker/v2/fees/factory-fees.ts`),
+  and for a new pool in the step that first reads it; no fee log is followed. A changed fee rewrites
+  the record with no `Sync`; a pool whose fee could not be read has no record until it is. A failed
+  read keeps the last fees and does not fail the step. A chain without such a protocol sends nothing.
 - What changed is found by comparing the held states with the ones last written: an unchanged pool is
   the same object (`stream.states()`). With 18,466 pools and a local Redis, a step in which nothing
   changed cost about 2 ms for all three families.
@@ -305,7 +329,7 @@ it; it imports nothing, so a consumer copies it.
 
 The client, `src/redis/client/index.ts`, is what a consumer imports, by path from a checkout of this
 repository, so it is always the version the tracker beside it runs (the user's choice, 2026-12-09). It
-exports the contract, `DexV3Replica` and `quoteExactInput`. Everything it reaches, 12 files of
+exports the contract, `DexV3Replica` and `quoteExactInput`. Everything it reaches, 13 files of
 `src/redis/` and `src/pools/v{2,3,4}/core/`, imports only relative paths: no viem, nothing of Bun or
 Node, no `@/` alias, which `src/redis/__tests__/client-closure.test.ts` holds to.
 - It runs as TypeScript source on Bun, or on Node 17+ through tsx. A consumer that type-checks it

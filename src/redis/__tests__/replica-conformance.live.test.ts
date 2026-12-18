@@ -81,7 +81,7 @@ function newestCheckpoints(cwd: string): Record<StreamId, Newest> {
 function recordDifferences(record: WirePool, state: State): string[] {
   const differ: string[] = [];
   if (record.block !== Number(state.blockNumber)) differ.push("block");
-  if (record.family === "v2") {
+  if (record.family === "v2" || record.family === "solidly") {
     const pair = state as V2TrackedState;
     if (record.reserve0 !== String(pair.reserve0)) differ.push("reserve0");
     if (record.reserve1 !== String(pair.reserve1)) differ.push("reserve1");

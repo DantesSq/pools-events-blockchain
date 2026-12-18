@@ -22,6 +22,13 @@ describe("v2 event topic0s", () => {
     });
   }
 
+  it("aerodrome: Sync, Swap and PoolCreated hash to the Solidly topics, none of them Uniswap's", () => {
+    const { events } = V2_PROTOCOLS.aerodrome;
+    expect(toEventSelector(events.sync)).toBe("0xcf2aa50876cdfbb541206f89af0ee78d44a2abf8d328e37fa4917f982149848a");
+    expect(toEventSelector(events.swap)).toBe("0xb3e2773606abfd36b5bd91394b3a54d1398336c65005baf7bf7a05efeffaf75b");
+    expect(toEventSelector(events.pairCreated)).toBe("0x2128d88d14c80cb081c1252a5acff7a264671bf199ce226b53788fb26065005e");
+  });
+
   it("covers every registered venue", () => {
     expect(allV2Venues().length).toBeGreaterThan(0);
   });

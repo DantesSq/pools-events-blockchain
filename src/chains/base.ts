@@ -2,33 +2,40 @@ import { MULTICALL3_ADDRESS } from "@/evm/evm-chains";
 import type { ChainConfig } from "./types";
 
 /**
- * BASE (OP Stack L2).
+ * BASE (OP Stack L2). 200 ms blocks since the Denim upgrade of 5 November 2026.
  *
- * `measured` blocks are PROBE OUTPUT (`bun --no-env-file src/tools/rpc-probe.ts BASE`) — re-run
- * it, do not hand-edit. `roles` are the decision taken from those measurements; array order is
- * preference.
+ * Read as D68 describes: `headSockets` push the headers, and every `pollIntervalMs` one range read
+ * from the first `block-logs` endpoint gives every reader the new blocks' logs. No free endpoint
+ * carries a request per block at 5 blocks a second.
  *
- * What the probes (2026-09-22) showed, and why the roles look the way they do:
- *  - mainnet.base.org is the one endpoint that is archive, serves state at head-1000, answers
- *    getLogs by block hash AND accepts 2,000-block windows on all three filter shapes. Its cap is
- *    a stated policy ("eth_getLogs is limited to a 2,000 range"), not a rate limit, so it is the
- *    backfill source and the reason BASE is workable on free infrastructure where BSC is not.
- *  - publicnode is the fastest head source (41ms) and gives a 5,000-block ADDRESS window, but
- *    caps topic-only filters at 1 block ("Please specify an address in your request") — the same
- *    policy it enforces on ETH and BSC, so it can never serve the chain-wide `Sync` stream.
- *  - blastapi is archive and reliable for state, capping every log shape at 10 blocks.
- *  - drpc is archive with a usable 100-block SPARSE window, but its address-filtered ladder failed
- *    at one block with "Temporary internal error", retried three times. That is an outage, not a
- *    cap; it holds `state` only until a re-probe shows otherwise.
- *  - meowrpc is archive for state and answers "The method eth_getLogs is not supported".
- *  - 1rpc serves recent state but not archive, and caps at 10-50 blocks.
+ * `measured` blocks are PROBE OUTPUT (`bun --no-env-file src/tools/rpc-probe.ts BASE --per-minute=40`,
+ * 2026-12-18 at head 72,024,974) — re-run it, do not hand-edit. `roles` are the decision taken from
+ * those measurements and from the two-hour runs of 2026-12-17; array order is preference for
+ * every role.
  *
- * BACKFILL THROUGHPUT, measured 2026-09-22 through the real RpcPool + LogSource: one week of
- * blocks (302,400 from the deploy block) in 152 pages, 31 pairs, 4,925 blocks/s, page latency
- * p50 402ms / p95 467ms. Zero errors, zero cooldowns, no range backoff — mainnet.base.org served
- * all 304 requests. At that rate the 49M blocks to head is ~2h 45m, the SLOWEST of the three
- * chains configured here: the limiter is its 2,000-block page policy, not latency (its p50 is the
- * fastest of the three). A keyed endpoint with a wider window is what would move that number.
+ * Why the roles look the way they do:
+ *  - sentio is first for the tip: 3,525 reads in two hours, one every 2 s, none refused; the first
+ *    hour's were compared with a settled re-read, and no log of 236,657 was missing. It serves 100
+ *    blocks a read and answers a longer one with HTTP 429,
+ *    which the pool would take for a rate limit: so it has no `logs`, and the tip read asks no
+ *    endpoint for more than it measured. It publishes no limits; a whole day is not tested.
+ *  - blockmachine is second for the tip and the first that serves a whole reorg window in one read.
+ *    It allows 60 requests a minute per IP for all chains together, of which ETH takes about 10:
+ *    hence its pace, and no other role. It serves the last 10,000 blocks only, so never `logs`:
+ *    every page of an older catch-up would ask it first and be refused.
+ *  - tenderly is first for headers (it had the block in 467 of 467 requests) and for catch-up
+ *    ranges. It allows 1 GB of answers a day per IP, and the tip's logs alone are 3 to 4 GB: third
+ *    for the tip. Its pace comes from its docs (20 units a second, 4 for an `eth_call`), not from a
+ *    measurement, and ETH's tenderly answered 429 on the VPS within two blocks (2026-12-16): to be
+ *    checked from the VPS before Base runs there.
+ *  - Pocket is last for all it does. Its headers show 60 requests a minute; 75 of 162 range reads
+ *    failed, 68 of them because some of its servers want an address in the filter; it lacked the
+ *    newest block in 38 of 452 header requests; one multicall came back with every call failed, so
+ *    no `state`.
+ *  - mainnet.base.org refuses every log read ("-32011 request limit reached") and serves state,
+ *    old blocks included.
+ *  - NOT USED: publicnode (ETH's first head source, on the same IP, and one block a read without an
+ *    address), blastapi (deprecated), 1rpc (200 requests a day), drpc and meowrpc (September's list).
  *
  * REORG MODEL, stated because an L2 does not match `reorgDepth`'s assumption: BASE's unsafe head
  * is a sequencer output and can be replaced until its batch is final on Ethereum, which is ~15
@@ -42,80 +49,74 @@ export const BASE: ChainConfig = {
 
   rpcs: [
     {
-      url: "https://mainnet.base.org",
-      roles: ["logs", "block-logs", "state", "head"],
+      url: "https://base.rpc.sentio.xyz",
+      roles: ["block-logs", "state"],
       measured: {
-        probedAt: "2026-09-22",
+        probedAt: "2026-12-18",
         supportsBatch: true,
         archive: true,
         recentState: true,
         supportsLogsByBlockHash: true,
-        maxLogsRangeByAddress: 2_000,
-        maxLogsRangeBySparseTopic: 2_000,
-        maxLogsRangeByDenseTopic: 2_000,
+        maxLogsRangeByAddress: 100,
+        maxLogsRangeBySparseTopic: 100,
+        maxLogsRangeByDenseTopic: 100,
+        maxMulticallCalls: 8_000,
       },
     },
     {
-      url: "https://base-rpc.publicnode.com",
-      roles: ["head", "logs", "block-logs"],
+      url: "https://rpc-base.blockmachine.io",
+      roles: ["block-logs"],
+      maxRequestsPerSecond: 0.75,
       measured: {
-        probedAt: "2026-09-22",
+        probedAt: "2026-12-18",
         supportsBatch: true,
         archive: false,
-        recentState: false,
+        recentState: true,
         supportsLogsByBlockHash: true,
         maxLogsRangeByAddress: 5_000,
-        maxLogsRangeBySparseTopic: 1,
-        maxLogsRangeByDenseTopic: 1,
+        maxLogsRangeBySparseTopic: 5_000,
+        maxLogsRangeByDenseTopic: 5_000,
+        maxMulticallCalls: 8_000,
       },
     },
     {
-      url: "https://base-mainnet.public.blastapi.io",
-      roles: ["state", "logs"],
+      // the host of its socket too, should that be added: the host tells the operator
+      url: "https://gateway.tenderly.co/public/base",
+      roles: ["head", "logs", "block-logs", "state"],
+      maxRequestsPerSecond: 3,
       measured: {
-        probedAt: "2026-09-22",
-        supportsBatch: true,
-        archive: true,
-        recentState: true,
-        supportsLogsByBlockHash: false,
-        maxLogsRangeByAddress: 10,
-        maxLogsRangeBySparseTopic: 10,
-        maxLogsRangeByDenseTopic: 10,
-      },
-    },
-    {
-      url: "https://base.drpc.org",
-      roles: ["state"],
-      measured: {
-        probedAt: "2026-09-22",
+        probedAt: "2026-12-18",
         supportsBatch: true,
         archive: true,
         recentState: true,
         supportsLogsByBlockHash: true,
-        maxLogsRangeByAddress: 0,
-        maxLogsRangeBySparseTopic: 100,
-        maxLogsRangeByDenseTopic: 10,
+        maxLogsRangeByAddress: 10_000,
+        maxLogsRangeBySparseTopic: 10_000,
+        maxLogsRangeByDenseTopic: 10_000,
+        maxMulticallCalls: 8_000,
       },
     },
     {
-      url: "https://1rpc.io/base",
-      roles: ["head", "state"],
+      url: "https://base.api.pocket.network",
+      roles: ["head", "logs", "block-logs"],
+      maxRequestsPerSecond: 0.8,
       measured: {
-        probedAt: "2026-09-22",
+        probedAt: "2026-12-18",
         supportsBatch: true,
-        archive: false,
+        archive: true,
         recentState: true,
         supportsLogsByBlockHash: true,
-        maxLogsRangeByAddress: 10,
-        maxLogsRangeBySparseTopic: 10,
-        maxLogsRangeByDenseTopic: 50,
+        maxLogsRangeByAddress: 10_000,
+        maxLogsRangeBySparseTopic: 10_000,
+        maxLogsRangeByDenseTopic: 10_000,
+        maxMulticallCalls: 8_000,
       },
     },
     {
-      url: "https://base.meowrpc.com",
-      roles: ["state"],
+      url: "https://mainnet.base.org",
+      roles: ["state", "head"],
       measured: {
-        probedAt: "2026-09-22",
+        probedAt: "2026-12-18",
         supportsBatch: true,
         archive: true,
         recentState: true,
@@ -123,22 +124,55 @@ export const BASE: ChainConfig = {
         maxLogsRangeByAddress: 0,
         maxLogsRangeBySparseTopic: 0,
         maxLogsRangeByDenseTopic: 0,
+        maxMulticallCalls: 8_000,
       },
     },
   ],
 
-  // MEASURED 2026-09-22 over 100,000 blocks: exactly 2,000ms, as the OP Stack's fixed slot implies.
-  blockTimeMs: 2_000,
+  // Two hours on 2026-12-17: blockmachine lost no head; sentio was quiet for 12 s and for 26 s and
+  // closed once. A tip read from one is checked against the other's push, else against an HTTP
+  // header. tenderly's socket pushed every head for 30 minutes and is left out: its heads are about
+  // 0.75 GB a day, and whether they count toward its 1 GB is not known.
+  headSockets: [
+    { url: "wss://rpc-base.blockmachine.io", probedAt: "2026-12-17" },
+    { url: "wss://base.rpc.sentio.xyz", probedAt: "2026-12-17" },
+  ],
+
+  // MEASURED 2026-12-10: 1,500 consecutive heads in 300 s; again on 2026-12-17 over two hours.
+  blockTimeMs: 200,
+  // 10 blocks a cycle: one log read every 2 s is 30 requests a minute, half of what blockmachine
+  // and Pocket allow an IP
   pollIntervalMs: 2_000,
 
   // A DECISION, not a measurement — and see the reorg-model note above: on an L2 this covers
-  // sequencer reorgs, not the L1 finality window. 64 blocks is ~2 minutes here.
-  reorgDepth: 64,
-  discoveryConfirmations: 32,
+  // sequencer reorgs, not the L1 finality window. One minute; no reorg was seen in the probes.
+  reorgDepth: 300,
+  // 30 s, and inside the head journal, which holds `reorgDepth` blocks
+  discoveryConfirmations: 150,
+  // 5.5 hours, and 200 range pages a deployment at 500 blocks a page
+  discoveryMaxLagBlocks: 100_000,
+  // The four limits ETH leaves at their defaults, which count its 12 s blocks: 10 s, 5 minutes,
+  // 30 s and 30 minutes here. blockmachine, tenderly and Pocket each served 500 blocks of every
+  // family's logs in one read on 2026-12-17, so a 30-minute replay is 18 reads.
+  newPoolLagBlocks: 50,
+  pairCountEveryBlocks: 1_500,
+  discoverySlackBlocks: 150,
+  v4ReplayLimitBlocks: 9_000,
 
-  // A ceiling for the adaptive range; the STARTING range comes from each endpoint's `measured`
-  // values. 5,000 is the widest window any endpoint accepted (publicnode, address-filtered).
-  getLogs: { initialRange: 500, minUsefulRange: 1, maxRange: 5_000 },
+  getLogs: {
+    initialRange: 500,
+    minUsefulRange: 1,
+    // 500 blocks of every family's events (6,198 logs) came in one read on 2026-12-17; 1,500 passed
+    // viem's 10 MB answer limit. `measured` says 5,000 and 10,000 because the probe's dense filter
+    // is v2 `Sync` alone, under 1% of Base's logs. THE CAP HOLDS FOR ADDRESS FILTERS TOO: tenderly
+    // and Pocket give a factory's creation events 10,000 blocks at a time, so loading the pool
+    // history through this config costs 20 times the requests.
+    maxRange: 500,
+    // A journaled block the tip's copy lacks costs a request of its own: at most a reorg window of
+    // them, a minute at an endpoint's pace, after which the copy serves the rest in one page. A
+    // range page ending at the head has no rule for an empty newest block (Pocket, 2% of reads).
+    tipByBlockHash: true,
+  },
 
   multicall3: MULTICALL3_ADDRESS,
   wrappedNative: {
@@ -150,8 +184,11 @@ export const BASE: ChainConfig = {
   },
 
   // ~1 day of blocks
-  stateRetentionBlocks: 43_200,
+  stateRetentionBlocks: 432_000,
 
-  // Provisional repair-policy trigger, independent of undo retention.
-  stateGapThresholdBlocks: 64,
+  // 5 minutes: a restart within it replays logs instead of reading every pool again.
+  stateGapThresholdBlocks: 1_500,
+
+  // One minute, well inside the gap threshold.
+  checkpointIntervalBlocks: 300,
 };

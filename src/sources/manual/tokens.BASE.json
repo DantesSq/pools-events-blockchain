@@ -1,7 +1,11 @@
 {
   "allow": [
-   "0x2c271ddF484aC0386d216eB7eB9Ff02D4Dc0F6AA",
-   "0xD993935E13851dd7517af10687EC7e5022127228"
+    { "address": "0x4200000000000000000000000000000000000006", "role": "hub", "symbol": "WETH" },
+    { "address": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", "role": "hub", "symbol": "USDC", "stablecoin": true },
+    { "address": "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf", "role": "hub", "symbol": "cbBTC" },
+
+    "0x2c271ddF484aC0386d216eB7eB9Ff02D4Dc0F6AA",
+    "0xD993935E13851dd7517af10687EC7e5022127228"
   ],
   "deny": []
 }

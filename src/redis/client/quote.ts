@@ -1,7 +1,8 @@
 import { getAmountOut } from "../../pools/v2/core/cpmm-math";
+import { solidlyGetAmountOut, SolidlyUnquotableError } from "../../pools/v2/core/stable-math";
 import { walkExactInput as walkV3 } from "../../pools/v3/core/tick-walk";
 import { walkExactInput as walkV4 } from "../../pools/v4/core/tick-walk";
-import type { WirePool } from "../contract";
+import type { WirePool, WireSolidlyPool } from "../contract";
 
 export type Quote =
   | { status: "ok"; amountOut: bigint }
@@ -20,6 +21,7 @@ export function quoteExactInput(pool: WirePool, tokenIn: string, amountIn: bigin
     const [reserveIn, reserveOut] = zeroForOne ? [pool.reserve0, pool.reserve1] : [pool.reserve1, pool.reserve0];
     return { status: "ok", amountOut: getAmountOut(amountIn, BigInt(reserveIn), BigInt(reserveOut), pool.feeBps) };
   }
+  if (pool.family === "solidly") return quoteSolidly(pool, zeroForOne, amountIn);
   const depth = {
     sqrtPriceX96: BigInt(pool.sqrtPriceX96), tick: pool.tick, liquidity: BigInt(pool.liquidity), tickSpacing: pool.tickSpacing,
     ticks: pool.ticks.map(([tick, liquidityNet]) => ({ tick, liquidityNet: BigInt(liquidityNet) })), window: pool.band, zeroForOne, amountIn,
@@ -27,4 +29,19 @@ export function quoteExactInput(pool: WirePool, tokenIn: string, amountIn: bigin
   const walked = pool.family === "v3" ? walkV3({ ...depth, fee: pool.fee }) : walkV4({ ...depth, lpFee: pool.lpFee, protocolFee: pool.protocolFee });
   if (walked.status === "ok") return { status: "ok", amountOut: walked.amountOut };
   return walked.status === "window-exhausted" ? { status: "beyond-band" } : { status: "unfillable" };
+}
+
+/** The stable curve is solved by iteration, as the pool does it: where the pool's own arithmetic would revert, there is no quote. */
+function quoteSolidly(pool: WireSolidlyPool, zeroForOne: boolean, amountIn: bigint): Quote {
+  if (amountIn <= 0n) return { status: "unfillable" };
+  try {
+    const amountOut = solidlyGetAmountOut({
+      amountIn, tokenInIsToken0: zeroForOne, reserve0: BigInt(pool.reserve0), reserve1: BigInt(pool.reserve1),
+      decimals0: pool.token0.decimals, decimals1: pool.token1.decimals, stable: pool.stable, feeBps: pool.feeBps,
+    });
+    return { status: "ok", amountOut };
+  } catch (error) {
+    if (error instanceof SolidlyUnquotableError) return { status: "unfillable" };
+    throw error;
+  }
 }

@@ -136,7 +136,7 @@ export async function main(args: string[]): Promise<number> {
             stateSteps.push(timeStep(metrics.stream("state:v2"), lastStep, began));
             console.log(`[tracker] ${config.chain} cycle ${cycles}: v2 ${lastStep.kind}, cursor ${v2.stream?.cursor().number ?? "none"}${describeWaiting("pairs" in lastStep ? lastStep.pairs : undefined)}`);
             const head = headReached(lastStep);
-            if (publisher && v2.stream && head) await publisher.publishV2(v2.stream, head);
+            if (publisher && v2.stream && head) await publisher.publishV2(v2.stream, head, v2.fees);
           }
           if (whitelist && v4.length > 0) {
             const steps: typeof lastV4Steps = [];

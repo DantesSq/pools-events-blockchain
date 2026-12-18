@@ -9,6 +9,7 @@ import { branch, log } from "@/tracker/state/__tests__/fixtures/chain";
 import type { StateLog } from "@/tracker/state/stream";
 import type { PoolId } from "@/tracker/state/undo-journal";
 import type { TokenMetadata } from "@/tracker/tokens";
+import type { FactoryFee } from "@/tracker/v2/fees/factory-fees";
 import { createV2Stream, type V2TrackedState } from "@/tracker/v2/state";
 import { DAI, record, registryDb, syncLog, TGT, token, USDC, WETH, whitelist } from "@/tracker/v2/__tests__/fixtures/pairs";
 import { createV3Stream, type V3TrackedState } from "@/tracker/v3/state";
@@ -18,7 +19,7 @@ import { MANAGER, v4Pool } from "@/tracker/v4/__tests__/fixtures/registry";
 import { REDIS_SERVER, TestRedis } from "../__fixtures__/test-redis";
 import {
   HEAD_TTL_MS, epochKey, headKey, parseEpoch, parseHead, parsePool, parseTokenTable, parseTokenTableRev, poolKey, tokensKey, tokensRevKey,
-  type WireHead, type WireV2Pool, type WireV3Pool, type WireV4Pool,
+  type WireHead, type WireSolidlyPool, type WireV2Pool, type WireV3Pool, type WireV4Pool,
 } from "../contract";
 import { RedisPublisher } from "../publisher";
 
@@ -93,6 +94,70 @@ maybe("Redis publisher", () => {
       { v: 1, epoch: 5_000, seq: 0, kind: "reset" },
       { v: 1, epoch: 5_000, seq: 1, kind: "step", stream: "v2", block: 9, changed: [A.poolId, B.poolId], removed: [] },
     ]);
+  });
+
+  it("holds back a pool whose fee is the factory's to tell until the fee is read: no record, no count in the head, nothing to remove", async () => {
+    const aerodrome = v2Pair(USDC!, token(3), "aerodrome");
+    const fees = new Map<PoolId, FactoryFee>();
+    const p = publisher([A, aerodrome]);
+    const stream = v2Stream([[A.poolId, reserves(10n)], [aerodrome.poolId, reserves(30n)]]);
+    expect(await p.publishV2(stream, timed(9), fees)).toEqual({ kind: "published", records: 1, removed: 0 });
+    expect(await pool("v2", aerodrome.poolId)).toBeNull();
+    expect((await head("v2"))?.pools).toBe(1);
+    apply(stream, 10, [syncLog(chain[10]!, aerodrome.poolId, 31n, 30n)]);
+    expect(await p.publishV2(stream, timed(10), fees)).toEqual({ kind: "published", records: 0, removed: 0 });
+    expect((await redis.changes("ETH")).at(-1)).toMatchObject({ kind: "step", block: 10, changed: [], removed: [] });
+    // and with no fees given at all, as a caller without a fee reader publishes
+    apply(stream, 11, [syncLog(chain[11]!, aerodrome.poolId, 32n, 30n)]);
+    expect(await p.publishV2(stream, timed(11))).toEqual({ kind: "published", records: 0, removed: 0 });
+  });
+
+  it("writes such a pool as a solidly record once its fee is read, with no state change to announce it", async () => {
+    const aerodrome = v2Pair(USDC!, token(3), "aerodrome");
+    const fees = new Map<PoolId, FactoryFee>();
+    const p = publisher([A, aerodrome]);
+    const stream = v2Stream([[A.poolId, reserves(10n)], [aerodrome.poolId, reserves(30n, 40n)]]);
+    await p.publishV2(stream, timed(9), fees);
+    apply(stream, 10, []);
+    fees.set(aerodrome.poolId, { stable: true, feeBps: 5 });
+    expect(await p.publishV2(stream, timed(10), fees)).toEqual({ kind: "published", records: 1, removed: 0 });
+    expect(await pool<WireSolidlyPool>("v2", aerodrome.poolId)).toEqual({
+      v: 1, chain: "ETH", stream: "v2", id: aerodrome.poolId, family: "solidly", protocol: "aerodrome", factory: FACTORY,
+      token0: { address: aerodrome.token0, decimals: 18, symbol: "T2" }, token1: { address: aerodrome.token1, decimals: 18, symbol: "T3" },
+      // the block of its reserves, which the fee did not move
+      block: 9, reserve0: "30", reserve1: "40", stable: true, feeBps: 5,
+    });
+    expect(await head("v2")).toMatchObject({ block: 10, pools: 2 });
+    expect((await redis.changes("ETH")).at(-1)).toMatchObject({ kind: "step", block: 10, changed: [aerodrome.poolId], removed: [] });
+    // the same fee object: nothing to write
+    apply(stream, 11, []);
+    expect(await p.publishV2(stream, timed(11), fees)).toEqual({ kind: "published", records: 0, removed: 0 });
+  });
+
+  it("writes it again when only its fee changes, at a head that stands still too, and withdraws it when the fee is lost", async () => {
+    const aerodrome = v2Pair(USDC!, token(3), "aerodrome");
+    const fees = new Map<PoolId, FactoryFee>([[aerodrome.poolId, { stable: false, feeBps: 30 }]]);
+    const p = publisher([A, aerodrome]);
+    const stream = v2Stream([[A.poolId, reserves(10n)], [aerodrome.poolId, reserves(30n)]]);
+    expect(await p.publishV2(stream, timed(9), fees)).toEqual({ kind: "published", records: 2, removed: 0 });
+    expect(await pool<WireSolidlyPool>("v2", aerodrome.poolId)).toMatchObject({ family: "solidly", stable: false, feeBps: 30 });
+
+    fees.set(aerodrome.poolId, { stable: false, feeBps: 100 });
+    expect(await p.publishV2(stream, timed(9), fees)).toEqual({ kind: "published", records: 1, removed: 0 });
+    expect(await pool<WireSolidlyPool>("v2", aerodrome.poolId)).toMatchObject({ feeBps: 100, block: 9 });
+    expect((await redis.changes("ETH")).at(-1)).toMatchObject({ kind: "step", block: 9, changed: [aerodrome.poolId], removed: [] });
+
+    fees.delete(aerodrome.poolId);
+    apply(stream, 10, []);
+    expect(await p.publishV2(stream, timed(10), fees)).toEqual({ kind: "published", records: 0, removed: 1 });
+    expect(await pool("v2", aerodrome.poolId)).toBeNull();
+    expect(await head("v2")).toMatchObject({ block: 10, pools: 1 });
+    expect((await redis.changes("ETH")).at(-1)).toMatchObject({ kind: "step", block: 10, changed: [], removed: [aerodrome.poolId] });
+
+    fees.set(aerodrome.poolId, { stable: false, feeBps: 30 });
+    apply(stream, 11, [syncLog(chain[11]!, aerodrome.poolId, 31n, 30n)]);
+    expect(await p.publishV2(stream, timed(11), fees)).toEqual({ kind: "published", records: 1, removed: 0 });
+    expect(await pool<WireSolidlyPool>("v2", aerodrome.poolId)).toMatchObject({ reserve0: "31", feeBps: 30, block: 11 });
   });
 
   it("then writes only what changed, with an entry for a block that changed nothing", async () => {

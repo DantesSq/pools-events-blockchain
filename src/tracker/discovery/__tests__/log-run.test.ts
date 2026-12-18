@@ -50,6 +50,16 @@ describe("log discovery commits and resume", () => {
     expect(t.source.pinChecks).toEqual([t.pin, t.pin]);
     expect(countPools(t.db, t.target)).toBe(1);
   });
+  it("gives an indexer's pages discovery coverage only, so a rescan reads their blocks from the chain", async () => {
+    const t = setup(); const start = t.deployBlock;
+    t.state.pages = [page(start, t.pin.number, [record()])];
+    expect(await t.run({ fromIndexer: true })).toMatchObject({ status: "completed", inserted: 1 });
+    expect(t.coverage()).toEqual([[{ from: start, to: t.pin.number }], []]);
+    await expect(t.run({ fromIndexer: true, rescan: true })).rejects.toThrow("chain's own endpoints");
+    t.state.pages = [page(start, t.pin.number, [record()])];
+    expect(await t.run({ rescan: true })).toMatchObject({ status: "completed", inserted: 0, pages: 1 });
+    expect(t.coverage()[1]).toEqual([{ from: start, to: t.pin.number }]);
+  });
   it("after interruption resumes only the uncommitted suffix using the parked pin", async () => {
     const t = setup(); const start = t.deployBlock;
     t.state.pages = [page(start, start, [record()]), page(start + 1n, t.pin.number)];

@@ -1,11 +1,11 @@
 import type { Hash } from "viem";
-import { UNIV2_FACTORY_ABI } from "@/pools/v2/protocols/univ2-abi";
 import { checkPin } from "../logs/canonical";
 import type { HeadTracker } from "../logs/head-tracker";
 import type { BlockInterval } from "../logs/intervals";
 import type { LogSource } from "../logs/types";
 import type { RpcPool } from "../providers/pool";
 import { decodeCreationPage } from "./creation-logs/page";
+import { factoryCountCall } from "./factory-count-call";
 import { confirmedPin } from "./pin";
 import { discoveryStreamId } from "./run";
 import type { DiscoveryDeployment } from "./targets";
@@ -76,8 +76,7 @@ export class LogDiscoverySource implements BlockOrderedSource {
 
   private pairCountAt(blockNumber: bigint): Promise<bigint> {
     if (blockNumber < this.deployment.deployBlock) return Promise.resolve(0n);
-    return this.pool.use({ role: "state", needsArchive: true }, (client) => client.readContract({
-      address: this.deployment.target.sourceAddress, abi: UNIV2_FACTORY_ABI, functionName: "allPairsLength", blockNumber,
-    }));
+    return this.pool.use({ role: "state", needsArchive: true }, (client) =>
+      client.readContract({ ...factoryCountCall(this.deployment.target), blockNumber }));
   }
 }

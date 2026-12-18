@@ -16,11 +16,13 @@ import {
 } from "./abi";
 
 import { decodeUniswapV3Burn, decodeUniswapV3Mint, decodeUniswapV3PoolCreated, decodeUniswapV3Swap } from "./events";
+import { UNISWAP_V3_BASE } from "./chains/base";
 import { UNISWAP_V3_ETH } from "./chains/ethereum";
 import { UNISWAP_V3_ROBINHOOD } from "./chains/robinhood";
 
 /**
- * Tier → tickSpacing, read from `factory.feeAmountTickSpacing` on BASE and ETH (identical on both).
+ * Tier → tickSpacing, read from `factory.feeAmountTickSpacing` on ETH. BASE enables three more
+ * tiers and carries its own table (`chains/base.ts`).
  * 2500 is deliberately absent: the factory returns 0 for it, because 0.25% is a PancakeSwap tier.
  */
 const TICK_SPACING: Record<number, number> = {
@@ -110,5 +112,6 @@ export const UNISWAP_V3: V3Protocol = {
   chains: {
     ETH: [UNISWAP_V3_ETH],
     ROBINHOOD: [UNISWAP_V3_ROBINHOOD],
+    BASE: [UNISWAP_V3_BASE],
   },
 };

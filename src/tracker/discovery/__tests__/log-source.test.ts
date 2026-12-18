@@ -5,7 +5,7 @@ import type { RpcPool } from "../../providers/pool";
 import { LogDiscoverySource } from "../log-source";
 import type { DiscoveryDeployment } from "../targets";
 import type { BlockRef } from "../types";
-import { address, hash, initializeLog, pairLog, readPages, v2, v4 } from "./creation-fixtures";
+import { address, aerodromeV2, hash, initializeLog, pairLog, readPages, solidlyPoolLog, v2, v4 } from "./creation-fixtures";
 
 /** A head journal from `pin.number` to 32 blocks above it, holding `pinHash` at the pin's height. */
 function journal(pin: BlockRef, pinHash = pin.hash) {
@@ -31,7 +31,7 @@ function setup(deployment: DiscoveryDeployment, pages: LogPage[], tracker?: { he
       return { number: state.headerNumber, hash: headers.length === state.changeOnRead ? hash("changed") : state.pinHash };
     },
     async readContract(args: { blockNumber: bigint; functionName: string; address: string }) {
-      expect(args.functionName).toBe("allPairsLength");
+      expect(args.functionName).toBe(deployment === aerodromeV2 ? "allPoolsLength" : "allPairsLength");
       expect(args.address).toBe(deployment.target.sourceAddress);
       counts.push(args.blockNumber);
       if (!factoryCounts.has(args.blockNumber)) throw new Error("Unconfigured pinned count");
@@ -42,7 +42,7 @@ function setup(deployment: DiscoveryDeployment, pages: LogPage[], tracker?: { he
     if (selector.role === "state") expect(selector.needsArchive).toBe(true);
     return work(client as never, {} as never);
   }, stats: () => [] } satisfies RpcPool;
-  const logs = new ScriptedLogSource(pages);
+  const logs = new ScriptedLogSource(pages, deployment.target.chain);
   const source = new LogDiscoverySource({ pool, logs, deployment, confirmations: 32, log: { warn: (message) => warnings.push(message) }, tracker });
   return { source, pin, requests: logs.requests, headers, counts, warnings, state, factoryCounts, pool, logs };
 }
@@ -167,6 +167,23 @@ describe("v2 page completeness", () => {
   ] as const) it(`rejects ${name} before returning coverage`, async () => {
     const from = v2.deployBlock;
     const t = setup(v2, [{ from, to: from, logs: [...logs] }]); t.factoryCounts.set(from, count);
+    await expect(t.source.page({ from, to: from, pin: t.pin })).rejects.toThrow("Incomplete PairCreated page");
+  });
+  it("takes both pools of one Solidly pair, counted by the factory's allPoolsLength", async () => {
+    const from = aerodromeV2.deployBlock;
+    const volatile = solidlyPoolLog({ stable: false, poolCount: 1n });
+    const stable = solidlyPoolLog({ stable: true, poolCount: 2n, logIndex: 1 });
+    const t = setup(aerodromeV2, [{ from, to: from, logs: [stable, volatile] }]);
+    t.factoryCounts.set(from, 2n);
+    const [page] = await readPages(t.source, { from, to: from, pin: t.pin });
+    expect(page!.records.map(({ token0, token1 }) => [token0, token1])).toEqual([[address(1), address(2)], [address(1), address(2)]]);
+    expect(new Set(page!.records.map(({ poolId }) => poolId)).size).toBe(2);
+    expect(t.counts).toEqual([from]);
+  });
+  it("rejects a Solidly page whose pool counts skip a number", async () => {
+    const from = aerodromeV2.deployBlock;
+    const t = setup(aerodromeV2, [{ from, to: from, logs: [solidlyPoolLog({ poolCount: 1n }), solidlyPoolLog({ stable: true, poolCount: 3n, logIndex: 1 })] }]);
+    t.factoryCounts.set(from, 2n);
     await expect(t.source.page({ from, to: from, pin: t.pin })).rejects.toThrow("Incomplete PairCreated page");
   });
 });

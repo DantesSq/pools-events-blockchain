@@ -1,25 +1,25 @@
-import type { Address } from "viem";
 import type { ChainConfig } from "@/chains/types";
-import { UNIV2_FACTORY_ABI } from "@/pools/v2/protocols/univ2-abi";
 import { RpcError } from "../providers/errors";
 import type { RpcPool } from "../providers/pool";
+import { factoryCountCall } from "./factory-count-call";
+import type { DiscoveryTarget } from "./flavours";
 
-/** `allPairsLength` of every factory at `blockNumber`, in one multicall; same order as `factories`. */
+/** The pool count of every v2 factory at `blockNumber`, in one multicall; same order as `targets`. */
 export async function readFactoryCounts(
   pool: RpcPool,
   config: Pick<ChainConfig, "multicall3">,
-  factories: readonly Address[],
+  targets: readonly Pick<DiscoveryTarget, "chain" | "protocol" | "sourceAddress">[],
   blockNumber: bigint
 ): Promise<bigint[]> {
-  if (factories.length === 0) return [];
+  if (targets.length === 0) return [];
   return pool.use({ role: "state", needsArchive: true, accepts: (measured) => measured.maxMulticallCalls !== 0 }, async (client) => {
     const counts = await client.multicall({
       multicallAddress: config.multicall3,
       blockNumber,
       allowFailure: false,
-      contracts: factories.map((address) => ({ address, abi: UNIV2_FACTORY_ABI, functionName: "allPairsLength" } as const)),
+      contracts: targets.map((target) => factoryCountCall(target)),
     });
-    if (counts.length !== factories.length) {
+    if (counts.length !== targets.length) {
       throw new RpcError("Multicall answered with a different number of results", { method: "eth_call", knownKind: "invalid-response" });
     }
     return counts;

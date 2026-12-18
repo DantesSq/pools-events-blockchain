@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { toEventSelector, type Address } from "viem";
+import { BASE } from "@/chains/base";
 import { ETHEREUM } from "@/chains/ethereum";
+import type { NormalizedChain } from "@/types/chains";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb, type TrackerDb } from "../../db/open";
 import { getCoverage, recordCoverage } from "../../db/repositories/coverage";
@@ -13,27 +15,29 @@ import type { CreationLog } from "../creation-logs/shared";
 import { HeadDiscovery, type HeadDiscoveryResult } from "../head";
 import { discoveryLogStreamId, discoveryStreamId } from "../run/streams";
 import { discoveryDeployments, findDiscoveryDeployment, type DiscoveryDeployment } from "../targets";
-import { address, hash, initializeLog, pairLog, pancakeV3, poolCreatedLog, sushiV3, v2, v3, v4 } from "./creation-fixtures";
+import { address, aerodromeV2, hash, initializeLog, pairLog, pancakeV3, poolCreatedLog, solidlyPoolLog, sushiV3, v2, v3, v4 } from "./creation-fixtures";
 
 const sushi = findDiscoveryDeployment("ETH", "v2", "sushiswap");
 const pancake = findDiscoveryDeployment("ETH", "v2", "pancakeswap");
 const all = [v2, pancake, sushi, v3, sushiV3, pancakeV3, v4];
 const pairCreated = toEventSelector(v2.creationEvent.event);
+const solidlyPoolCreated = toEventSelector(aerodromeV2.creationEvent.event);
 
 const databases: TrackerDb[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 /** Answers from a fixed set of logs, filtered by the requested addresses and blocks; `maxSpan` stops a page early. */
 class WorldLogSource implements LogSource {
-  readonly chain = "ETH" as const;
+  readonly chain: NormalizedChain;
   readonly requests: LogRangeRequest[] = [];
   maxSpan: bigint | undefined;
   /** returned whatever the request asked for */
   stray: CreationLog[] = [];
   private readonly logs: readonly CreationLog[];
 
-  constructor(logs: readonly CreationLog[]) {
+  constructor(logs: readonly CreationLog[], chain: NormalizedChain) {
     this.logs = logs;
+    this.chain = chain;
   }
 
   async page(request: LogRangeRequest): Promise<LogPage> {
@@ -46,31 +50,34 @@ class WorldLogSource implements LogSource {
   }
 }
 
-/** Factory counts follow the fixture's `PairCreated` logs; `countOffsets` adds to one factory's answer. */
-function setup(options: { pin?: bigint; logs?: CreationLog[]; maxLag?: number; countEvery?: number } = {}) {
+/** Factory counts follow the fixture's v2 creation logs; `countOffsets` adds to one factory's answer. */
+function setup(options: { pin?: bigint; logs?: CreationLog[]; maxLag?: number; countEvery?: number; chain?: "ETH" | "BASE" } = {}) {
+  const chainConfig = options.chain === "BASE" ? BASE : ETHEREUM;
   const pin = { number: options.pin ?? v4.deployBlock + 100n, hash: hash("pin") };
   const db = openTrackerDb(":memory:"); databases.push(db); migrate(db);
   const logs = options.logs ?? [];
   const headers: BlockHeader[] = [];
-  for (let number = pin.number; number <= pin.number + 32n; number++) {
+  for (let number = pin.number; number <= pin.number + BigInt(chainConfig.discoveryConfirmations); number++) {
     headers.push({ number, hash: number === pin.number ? pin.hash : hash(`journal:${number}`), parentHash: hash(`journal:${number - 1n}`) });
   }
   const countOffsets = new Map<Address, bigint>();
   const multicalls: { blockNumber: bigint; factories: string[] }[] = [];
+  const countFunctions: string[][] = [];
   const state = { failMulticall: false };
   const client = {
-    async multicall(query: { blockNumber: bigint; contracts: { address: Address }[] }) {
+    async multicall(query: { blockNumber: bigint; contracts: { address: Address; functionName: string }[] }) {
       if (state.failMulticall) throw new RpcError("endpoint failed", { method: "eth_call", knownKind: "timeout" });
       multicalls.push({ blockNumber: query.blockNumber, factories: query.contracts.map((contract) => contract.address) });
+      countFunctions.push(query.contracts.map((contract) => contract.functionName));
       return query.contracts.map(({ address: factory }) => BigInt(logs.filter((entry) => entry.address === factory &&
-        entry.topics[0] === pairCreated && entry.blockNumber <= query.blockNumber).length) + (countOffsets.get(factory) ?? 0n));
+        (entry.topics[0] === pairCreated || entry.topics[0] === solidlyPoolCreated) && entry.blockNumber <= query.blockNumber).length) + (countOffsets.get(factory) ?? 0n));
     },
   };
   const pool = { async use(_selector, work) { return work(client as never, {} as never); }, stats: () => [] } satisfies RpcPool;
-  const source = new WorldLogSource(logs);
+  const source = new WorldLogSource(logs, chainConfig.chain);
   const warnings: string[] = [];
   const discovery = new HeadDiscovery({ db, pool, logs: source,
-    config: { ...ETHEREUM, discoveryMaxLagBlocks: options.maxLag ?? ETHEREUM.discoveryMaxLagBlocks, pairCountEveryBlocks: options.countEvery },
+    config: { ...chainConfig, discoveryMaxLagBlocks: options.maxLag ?? chainConfig.discoveryMaxLagBlocks, pairCountEveryBlocks: options.countEvery },
     tracker: { headers: () => headers }, log: { warn: (message) => warnings.push(message) } });
   /** moves the journal, and so the pin, `blocks` further */
   const advance = (blocks: bigint) => {
@@ -79,7 +86,7 @@ function setup(options: { pin?: bigint; logs?: CreationLog[]; maxLag?: number; c
       headers.push({ number, hash: hash(`journal:${number}`), parentHash: headers.at(-1)!.hash });
     }
   };
-  return { db, pin, pool, source, discovery, warnings, multicalls, countOffsets, state, advance };
+  return { db, pin, pool, source, discovery, warnings, multicalls, countFunctions, countOffsets, state, advance };
 }
 
 function cover(db: TrackerDb, deployment: DiscoveryDeployment, to: bigint) {
@@ -192,6 +199,38 @@ describe("head discovery at the tip", () => {
     expect(t.multicalls[0]!.blockNumber).toBe(t.pin.number - 1n);
     expect(countPools(t.db, v2.target)).toBe(1);
     expect(countPools(t.db, sushi.target)).toBe(0);
+  });
+});
+
+describe("head discovery with a Solidly factory", () => {
+  const deployments = discoveryDeployments("BASE");
+  const pin = deployments.reduce((max, { deployBlock }) => (deployBlock > max ? deployBlock : max), 0n) + 100n;
+
+  function baseWorld(stablePoolCount: bigint) {
+    const t = setup({ chain: "BASE", pin, logs: [
+      solidlyPoolLog({ blockNumber: pin - 1n, stable: false, poolCount: 1n }),
+      solidlyPoolLog({ blockNumber: pin, stable: true, poolCount: stablePoolCount }),
+    ] });
+    for (const deployment of deployments) cover(t.db, deployment, pin - 2n);
+    return t;
+  }
+
+  it("commits both pools of one pair, its count read beside Uniswap's and SushiSwap's under its own name", async () => {
+    const t = baseWorld(2n);
+    const result = await t.discovery.run();
+    expect(statuses(result).every((status) => status.endsWith(":committed"))).toBe(true);
+    expect(of(result, aerodromeV2)).toMatchObject({ status: "committed", inserted: 2 });
+    expect(countPools(t.db, aerodromeV2.target)).toBe(2);
+    expect(t.countFunctions).toEqual([["allPairsLength", "allPairsLength", "allPoolsLength"]]);
+    expect(coverage(t.db, aerodromeV2)[0]).toEqual([{ from: aerodromeV2.deployBlock, to: pin }]);
+  });
+
+  it("withholds it when its pool counts skip a number, and keeps the others", async () => {
+    const t = baseWorld(3n);
+    const result = await t.discovery.run();
+    expect(of(result, aerodromeV2)).toMatchObject({ status: "incomplete", inserted: 0 });
+    expect(statuses(result).filter((status) => status.endsWith(":committed"))).toHaveLength(deployments.length - 1);
+    expect(countPools(t.db, aerodromeV2.target)).toBe(0);
   });
 });
 

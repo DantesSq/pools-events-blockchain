@@ -1,4 +1,5 @@
-import { FEE_DENOMINATOR } from "./abi";
+// from `./constants`, not `./abi`, which reaches viem: the Redis client a consumer copies imports this file
+import { FEE_DENOMINATOR } from "./constants";
 
 /**
  * Solidly's curve, ported bit-for-bit from `Pool.sol`.

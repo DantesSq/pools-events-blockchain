@@ -38,7 +38,7 @@ export function discoveryDeployments(
       subgraph: venue.deployment.subgraph,
       creationEvent: {
         event: venue.protocol.events.pairCreated,
-        poolIdArg: "pair" as const,
+        poolIdArg: venue.protocol.flavor === "solidly" ? ("pool" as const) : ("pair" as const),
       },
     }));
 

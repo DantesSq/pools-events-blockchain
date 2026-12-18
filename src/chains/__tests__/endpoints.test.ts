@@ -1,5 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { createGetLogsByBlockHash } from "@/tracker/logs/get-logs";
+import { TipAnswers } from "@/tracker/logs/tip-answers";
+import { TipRead } from "@/tracker/logs/tip-read";
+import { tipEvents } from "@/tracker/runner/tip-events";
 import type { EndpointClient } from "@/tracker/providers/endpoint-client";
 import { createRpcPool } from "@/tracker/providers/pool";
 import { RpcError } from "@/tracker/providers/errors";
@@ -19,6 +22,36 @@ describe("endpoint roles", () => {
     expect(hosts(ETHEREUM, "block-logs")).toEqual(["rpc-eth.blockmachine.io", "ethereum-rpc.blockreq.com", "eth-mainnet.public.blastapi.io", "eth.drpc.org"]);
     expect(hosts(ETHEREUM, "logs")).toEqual(["rpc.mevblocker.io", "eth-mainnet.public.blastapi.io", "eth.drpc.org"]);
     expect(hosts(ETHEREUM, "state")).toEqual(["rpc.mevblocker.io", "eth-mainnet.public.blastapi.io", "eth.drpc.org"]);
+  });
+
+  it("asks BASE's endpoints as its probe and two-hour runs decided (D69)", () => {
+    expect(hosts(BASE, "block-logs")).toEqual(["base.rpc.sentio.xyz", "rpc-base.blockmachine.io", "gateway.tenderly.co", "base.api.pocket.network"]);
+    expect(hosts(BASE, "logs")).toEqual(["gateway.tenderly.co", "base.api.pocket.network"]);
+    expect(hosts(BASE, "head")).toEqual(["gateway.tenderly.co", "base.api.pocket.network", "mainnet.base.org"]);
+    expect(hosts(BASE, "state")).toEqual(["base.rpc.sentio.xyz", "gateway.tenderly.co", "mainnet.base.org"]);
+  });
+
+  it("keeps BASE inside the 60 requests a minute blockmachine and Pocket allow an IP, ETH's 10 at blockmachine counted", () => {
+    const perMinute = (host: string) => BASE.rpcs.find(({ url }) => new URL(url).host === host)!.maxRequestsPerSecond! * 60;
+    expect(perMinute("rpc-base.blockmachine.io") + 10).toBeLessThanOrEqual(60);
+    expect(perMinute("base.api.pocket.network")).toBeLessThanOrEqual(60);
+    // the tip read alone, should it land there
+    expect(perMinute("rpc-base.blockmachine.io")).toBeGreaterThanOrEqual(60_000 / BASE.pollIntervalMs);
+  });
+
+  it("gives BASE's tip read an endpoint for a whole reorg window, and every head another operator to check it", () => {
+    const pool = createRpcPool({ config: BASE, log: { warn: () => {} }, createClient: () => ({}) as unknown as EndpointClient });
+    const feed = { header: () => undefined, newest: () => undefined };
+    expect(() => new TipRead({ pool, config: BASE, feed, answers: new TipAnswers(), events: tipEvents("BASE") })).not.toThrow();
+    const pushing = BASE.headSockets!.map(({ url }) => new URL(url).host);
+    expect(pushing).toEqual(["rpc-base.blockmachine.io", "base.rpc.sentio.xyz"]);
+    expect(hosts(BASE, "block-logs").slice(0, 2).sort()).toEqual([...pushing].sort());
+  });
+
+  it("reads BASE's catch-up in pages every `logs` endpoint was seen to serve with the full filter", () => {
+    expect(BASE.getLogs.maxRange).toBe(500);
+    const logs = BASE.rpcs.filter(({ roles }) => roles.includes("logs"));
+    expect(logs.filter(({ measured }) => measured.maxLogsRangeByDenseTopic < BASE.getLogs.maxRange || !measured.archive)).toEqual([]);
   });
 
   it.each(CHAINS.map((config) => [config.chain, config] as const))("has a second endpoint on %s for a block's logs, each measured to serve them by hash", (_chain, config) => {

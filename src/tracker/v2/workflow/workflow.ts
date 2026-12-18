@@ -16,7 +16,8 @@ import type { PollResult } from "../../state/poll";
 import { ReadBatches } from "../../state/read-batches";
 import { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
-import { updateTrackedPairs } from "../selection";
+import { FactoryFees } from "../fees/factory-fees";
+import { trackedTokens, updateTrackedPairs } from "../selection";
 import { createV2Poller, createV2Stream, encodeV2State, type V2Poller, type V2Stream } from "../state";
 import { restoreV2Stream } from "./restore";
 
@@ -33,7 +34,7 @@ export type V2WorkflowOptions = {
   db: TrackerDb;
   pool: RpcPool;
   tracker: HeadTracker;
-  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "multicall3" | "checkpointIntervalBlocks" | "poolReadsPerStep">;
+  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "multicall3" | "checkpointIntervalBlocks" | "poolReadsPerStep" | "blockTimeMs">;
   tip?: Pick<TipPools, "pools">;
   /** the ban list (D65): its pairs are asked for on every step, so a ban or its lifting shows on the next one */
   bans?: Pick<BanList, "pools">;
@@ -50,6 +51,8 @@ export class V2Workflow {
   private readonly options: V2WorkflowOptions;
   private readonly checkpointEvery: bigint;
   private readonly registry: RegistryPools;
+  /** the fees a record needs beside the stream's state; they outlive a replaced stream */
+  readonly fees: FactoryFees;
   private tracked: Tracked | undefined;
   private lastSaved: Readonly<BlockRef> | undefined;
   private stepping = false;
@@ -60,6 +63,7 @@ export class V2Workflow {
     this.options = options;
     this.checkpointEvery = BigInt(interval);
     this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v2" }, options.tip);
+    this.fees = new FactoryFees({ pool: options.pool, config: options.config });
   }
 
   get stream(): V2Stream | undefined {
@@ -129,9 +133,11 @@ export class V2Workflow {
     return { stream, poller: createV2Poller({ pool, tracker, config, stream, metrics, blockLogs }), batches: new ReadBatches(config.poolReadsPerStep) };
   }
 
-  private update({ stream, poller, batches }: Tracked, whitelist: EffectiveWhitelist): Promise<MembershipUpdate> {
+  private async update({ stream, poller, batches }: Tracked, whitelist: EffectiveWhitelist): Promise<MembershipUpdate> {
     const { pool, config, bans } = this.options;
-    return updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream, poller, batches, banned: bans?.pools(streamIdOf(stream.scope)) });
+    const pairs = await updateTrackedPairs({ registry: this.registry, pool, config, whitelist, stream, poller, batches, banned: bans?.pools(streamIdOf(stream.scope)) });
+    await this.fees.update(stream.statuses().keys(), () => this.registry.byTokens(trackedTokens(whitelist)), stream.cursor());
+    return pairs;
   }
 
   private save(stream: V2Stream): Readonly<BlockRef> {

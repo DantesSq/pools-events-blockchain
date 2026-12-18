@@ -1,6 +1,7 @@
 import type { V3Protocol } from "../protocol";
 import { UNISWAP_V3 } from "../uniswap/protocol";
 import { SUSHISWAP_V3_ROUTER_ABI } from "./abi";
+import { SUSHISWAP_V3_BASE } from "./chains/base";
 import { SUSHISWAP_V3_ETH } from "./chains/ethereum";
 
 /**
@@ -14,5 +15,6 @@ export const SUSHISWAP_V3: V3Protocol = {
   abis: { ...UNISWAP_V3.abis, router: SUSHISWAP_V3_ROUTER_ABI },
   chains: {
     ETH: [SUSHISWAP_V3_ETH],
+    BASE: [SUSHISWAP_V3_BASE],
   },
 };

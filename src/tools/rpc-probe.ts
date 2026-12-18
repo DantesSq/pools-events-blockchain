@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { getChainConfig } from "@/chains";
 import { allV2Venues } from "@/pools/v2/protocols/registry";
 import { createEndpointClient } from "@/tracker/providers/endpoint-client";
+import { createRateLimiter } from "@/tracker/providers/rate-limiter";
 import {
   DEFAULT_MULTICALL_SIZES,
   DEFAULT_RANGES,
@@ -16,18 +17,32 @@ import {
  * ready to paste into `src/chains/<chain>.ts`.
  *
  *   bun --no-env-file src/tools/rpc-probe.ts ETH
+ *   bun --no-env-file src/tools/rpc-probe.ts BASE --per-minute=40 https://one.example https://two.example
  *
- * LIVE NETWORK. Read-only JSON-RPC, a few dozen requests per endpoint. Same tool for every
+ * URLs replace the chain's own list: a candidate is measured before it enters the config, where an
+ * entry needs its `measured` values. `--per-minute` spaces each endpoint's requests, as a refusal
+ * for the rate would end a ladder like a cap does; without it they follow one another at once.
+ *
+ * LIVE NETWORK. Read-only JSON-RPC, at most 50 requests per endpoint. Same tool for every
  * chain: the probe targets come from the chain's own registered v2 deployment, never from
  * constants in this file.
  */
 
-const chainName = process.argv[2];
-if (!chainName) {
-  console.error("usage: bun --no-env-file src/tools/rpc-probe.ts <CHAIN>");
+const args = process.argv.slice(2);
+const chainName = args.find((arg) => !arg.startsWith("--") && !arg.startsWith("http"));
+const perMinute = Number(args.find((arg) => arg.startsWith("--per-minute="))?.split("=")[1] ?? Infinity);
+if (!chainName || !(perMinute > 0)) {
+  console.error("usage: bun --no-env-file src/tools/rpc-probe.ts <CHAIN> [--per-minute=<requests>] [<url> ...]");
   process.exit(1);
 }
 const config = getChainConfig(chainName);
+const given = args.filter((arg) => arg.startsWith("http"));
+const urls = given.length > 0 ? given : config.rpcs.map((rpc) => rpc.url);
+
+function pacedClient(url: string) {
+  const limiter = createRateLimiter({ requestsPerSecond: perMinute / 60 });
+  return createEndpointClient(url, { instrument: (_method, send) => limiter.acquire().then(send) });
+}
 
 // The probe needs one busy emitter and one dense topic. Any registered univ2 fork provides both:
 // its factory emits PairCreated (address-filtered shape) and its pairs emit Sync (topic-only).
@@ -50,16 +65,17 @@ const spec: ProbeSpec = {
 };
 
 console.log(
-  `probing ${config.rpcs.length} endpoints on ${config.chain} ` +
+  `probing ${urls.length} endpoints on ${config.chain} ` +
     `(logs against ${venue.protocol.id} v2 factory ${venue.deployment.factory})\n`
 );
 
-// Only the explicit two-action batch probe issues concurrent actions on an endpoint.
-const reports = await Promise.all(config.rpcs.map((rpc) => probeEndpoint(
-  createEndpointClient(rpc.url),
-  rpc.url,
+// Only the explicit two-action batch probe issues concurrent actions on an endpoint: they are one
+// HTTP request, so that client is not paced.
+const reports = await Promise.all(urls.map((url) => probeEndpoint(
+  pacedClient(url),
+  url,
   spec,
-  createEndpointClient(rpc.url, { supportsBatch: true })
+  createEndpointClient(url, { supportsBatch: true })
 )));
 
 const measuredAt = new Date().toISOString();
@@ -107,7 +123,7 @@ for (const report of reports) {
     console.log(`  // UNUSABLE ${probedAt}: ${report.url} — ${report.fatal?.slice(0, 100)}`);
     continue;
   }
-  const entry = { url: report.url, roles: roles.get(report.url), measured: toCapabilities(report, probedAt) };
+  const entry = { url: report.url, roles: roles.get(report.url) ?? [], measured: toCapabilities(report, probedAt) };
   console.log(`  ${JSON.stringify(entry)},`);
 }
 console.log("],");

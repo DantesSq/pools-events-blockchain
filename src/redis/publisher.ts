@@ -10,6 +10,7 @@ import type { StateStream } from "@/tracker/state/stream";
 import type { StreamScope } from "@/tracker/state/types";
 import type { PoolId } from "@/tracker/state/undo-journal";
 import type { TokenCatalog } from "@/tracker/tokens";
+import type { FactoryFee, FactoryFees } from "@/tracker/v2/fees/factory-fees";
 import type { V2Stream, V2TrackedState } from "@/tracker/v2/state";
 import type { V3Stream, V3TrackedState } from "@/tracker/v3/state";
 import type { V4Stream, V4TrackedState } from "@/tracker/v4/state";
@@ -18,7 +19,7 @@ import type { NormalizedChain } from "@/types/chains";
 import { PublishConnection, SupersededError } from "./connection";
 import { CONTRACT_VERSION, type StreamId, type WireHead, type WireListedToken, type WirePool, type WireToken } from "./contract";
 import { PublishedPools } from "./published-pools";
-import { listedTokens, ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
+import { listedTokens, solidlyRecord, ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
 
 /** between a failure and the next try: a Redis that hangs must not cost every step its timeout */
 const RETRY_MS = 10_000;
@@ -49,8 +50,13 @@ type StreamOutput = { pools: PublishedPools; registry: Map<PoolId, TokenPairPool
 type HeldTable = { tokens: WireListedToken[]; json: string };
 type WrittenTable = { epoch: number; rev: number; json: string; count: number };
 type Priceable<State> = (state: State) => boolean;
-/** nothing when the record cannot be made: the protocol's fee or the pool's spacing is not known */
-type Encode<State> = (facts: PoolFacts, state: State, pool: TokenPairPool) => WirePool | undefined;
+/** nothing when the record cannot be made: the pool's fee or spacing is not known */
+type Encode<State, Terms> = (facts: PoolFacts, state: State, pool: TokenPairPool, terms: Terms | undefined) => WirePool | undefined;
+/**
+ * What a pool's record takes from outside its stream: the same object for as long as it holds, so
+ * one that arrives, changes or goes rewrites the record with no state change (`PublishedPools`).
+ */
+type TermsOf<Terms> = (poolId: PoolId) => Terms | undefined;
 
 /**
  * Keeps Redis equal to the state streams (D46), one call per stream that has just read up to the
@@ -75,8 +81,9 @@ export class RedisPublisher {
     this.log = options.log ?? console;
   }
 
-  publishV2(stream: V2Stream, head: BlockHeader): Promise<PublishResult> {
-    return this.publish(stream, head, v2Priceable, encodeV2);
+  /** `fees`: the v2 workflow's, for the pools whose factory sets their fee. Without them those pools wait. */
+  publishV2(stream: V2Stream, head: BlockHeader, fees?: Pick<FactoryFees, "get">): Promise<PublishResult> {
+    return this.publish(stream, head, v2Priceable, encodeV2, fees && ((poolId) => fees.get(poolId)));
   }
 
   publishV3(stream: V3Stream, head: BlockHeader): Promise<PublishResult> {
@@ -117,11 +124,12 @@ export class RedisPublisher {
   }
 
   /** `head` is the block the stream's cursor stands at. */
-  private async publish<State extends object, Event>(
+  private async publish<State extends object, Event, Terms extends object = never>(
     stream: StateStream<State, Event>,
     head: BlockHeader,
     priceable: Priceable<State>,
-    encode: Encode<State>,
+    encode: Encode<State, Terms>,
+    termsOf?: TermsOf<Terms>,
   ): Promise<PublishResult> {
     if (this.superseded || this.now() < this.retryAt) return { kind: "paused" };
     const id = streamIdOf(stream.scope);
@@ -130,7 +138,7 @@ export class RedisPublisher {
     try {
       const connection = await this.connected();
       await this.writeTokenTable(connection);
-      const { records, removed, moved } = await this.write(connection, id, stream, head, priceable, encode);
+      const { records, removed, moved } = await this.write(connection, id, stream, head, priceable, encode, termsOf);
       metrics?.time("publish", performance.now() - began);
       metrics?.page(records + removed);
       if (moved && head.timestamp !== undefined) metrics?.time("block-age", this.now() - Number(head.timestamp) * 1000);
@@ -142,19 +150,20 @@ export class RedisPublisher {
     }
   }
 
-  private async write<State extends object, Event>(
+  private async write<State extends object, Event, Terms extends object>(
     connection: PublishConnection,
     id: StreamId,
     stream: StateStream<State, Event>,
     head: BlockHeader,
     priceable: Priceable<State>,
-    encode: Encode<State>,
+    encode: Encode<State, Terms>,
+    termsOf: TermsOf<Terms> | undefined,
   ) {
     const output = this.outputOf(id);
     const { pools } = output;
     const states = stream.states();
     const statuses = stream.statuses();
-    const { changed, gone } = pools.compare(states, statuses);
+    const { changed, gone } = pools.compare(states, statuses, termsOf);
     const candidates = changed.filter((poolId) => statuses.get(poolId) === "synced" && priceable(states.get(poolId)! as State));
     this.loadRegistry(output, stream.scope, candidates);
 
@@ -163,10 +172,11 @@ export class RedisPublisher {
     const usable = new Set(candidates);
     for (const poolId of changed) {
       const state = states.get(poolId)! as State;
-      const made = usable.has(poolId) ? this.recordOf(id, poolId, state, output, encode) : "unpriceable";
+      const terms = termsOf?.(poolId);
+      const made = usable.has(poolId) ? this.recordOf(id, poolId, state, output, encode, terms) : "unpriceable";
       if (typeof made !== "string") records.push(made);
       else if (pools.has(poolId)) removed.push(poolId);
-      pools.look(poolId, { state, status: statuses.get(poolId) }, typeof made === "string" ? made : "published");
+      pools.look(poolId, { state, status: statuses.get(poolId), terms }, typeof made === "string" ? made : "published");
     }
     for (const poolId of gone) {
       if (pools.has(poolId)) removed.push(poolId);
@@ -197,7 +207,7 @@ export class RedisPublisher {
     this.writtenTable = { epoch: connection.epoch, rev, json: held.json, count: held.tokens.length };
   }
 
-  private recordOf<State>(id: StreamId, poolId: PoolId, state: State, output: StreamOutput, encode: Encode<State>): WirePool | "unpriceable" | "waiting" {
+  private recordOf<State, Terms>(id: StreamId, poolId: PoolId, state: State, output: StreamOutput, encode: Encode<State, Terms>, terms: Terms | undefined): WirePool | "unpriceable" | "waiting" {
     const pool = output.registry.get(poolId);
     // a new pool restored from a checkpoint before the tip is read again: no state change may announce it later
     if (!pool) return "waiting";
@@ -205,7 +215,7 @@ export class RedisPublisher {
     const token1 = this.tokenOf(pool.token1);
     if (!token0 || !token1) return "waiting";
     const facts = { chain: this.options.chain, stream: id, id: poolId, protocol: pool.protocol, source: pool.sourceAddress, token0, token1 };
-    return encode(facts, state, pool) ?? "unpriceable";
+    return encode(facts, state, pool, terms) ?? "unpriceable";
   }
 
   private tokenOf(address: Address): WireToken | undefined {
@@ -279,11 +289,12 @@ export function streamIdOf(scope: StreamScope): StreamId {
   return scope.family === "v4" ? `v4:${scope.stream}` : scope.family;
 }
 
-function encodeV2(facts: PoolFacts, state: V2TrackedState, pool: TokenPairPool): WirePool | undefined {
+function encodeV2(facts: PoolFacts, state: V2TrackedState, pool: TokenPairPool, fee: FactoryFee | undefined): WirePool | undefined {
   if (!isV2ProtocolId(pool.protocol)) return undefined;
-  const { fee } = getV2Protocol(pool.protocol);
-  // a fee read per pair or per pool is not tracked yet
-  return fee.kind === "static" ? v2Record(facts, state, fee.bps) : undefined;
+  const source = getV2Protocol(pool.protocol).fee;
+  if (source.kind === "static") return v2Record(facts, state, source.bps);
+  // the factory's fee, read by the v2 workflow: no record until it is. A fee read from the pair is not tracked.
+  return source.kind === "factory-getFee" && fee ? solidlyRecord(facts, state, fee) : undefined;
 }
 
 function encodeV3(facts: PoolFacts, state: V3TrackedState, pool: TokenPairPool): WirePool | undefined {

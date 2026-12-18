@@ -1,9 +1,12 @@
 import { describe, expect, it } from "bun:test";
-import { toHex, type Address } from "viem";
+import { encodeAbiParameters, toEventSelector, toHex, type AbiEvent, type Address } from "viem";
+import { AERODROME_SYNC_EVENT } from "@/pools/v2/protocols/aerodrome/abi";
+import { UNIV2_SYNC_EVENT } from "@/pools/v2/protocols/univ2-abi";
+import { HeadTracker } from "../../logs/head-tracker";
 import type { StateLog } from "../../state/stream";
 import type { PoolId } from "../../state/undo-journal";
-import { branch, pair } from "../../state/__tests__/fixtures/chain";
-import { createV2Stream, decodeSyncLog, decodeV2State, encodeV2State, v2StreamScope, type V2TrackedState } from "../state";
+import { branch, chainHarness, pair } from "../../state/__tests__/fixtures/chain";
+import { createV2Poller, createV2Stream, decodeSyncLog, decodeV2State, encodeV2State, v2StreamScope, v2SyncEvents, type V2TrackedState } from "../state";
 import { syncLog } from "./fixtures/pairs";
 
 const pairB = toHex(2, { size: 20 });
@@ -29,7 +32,7 @@ describe("v2 Sync stream", () => {
   });
 
   it("decodes the emitter as the pool and the reserves as the event", () => {
-    expect(decodeSyncLog(sync(10, pairB, 5n, 7n))).toEqual({ poolId: pairB, event: { reserve0: 5n, reserve1: 7n } });
+    expect(decodeSyncLog(sync(10, pairB, 5n, 7n), v2SyncEvents("ETH"))).toEqual({ poolId: pairB, event: { reserve0: 5n, reserve1: 7n } });
   });
 
   it("overwrites reserves with the last Sync of the block and stamps its number", () => {
@@ -65,6 +68,60 @@ describe("v2 Sync stream", () => {
     const fork = branch(11, "fork", chain.slice(0, 11));
     expect(s.rollback(fork[10]!)).toMatchObject({ kind: "rolled-back", removedBlocks: 1n });
     expect(s.getState(pair)).toEqual({ reserve0: 100n, reserve1: 200n, blockNumber: 10n });
+  });
+});
+
+describe("a chain's Sync events", () => {
+  const wideSync = (address: Address, reserve0: bigint, reserve1: bigint, logIndex = 0): StateLog => ({
+    ...sync(10, address, 0n, 0n, logIndex), topics: [toEventSelector(AERODROME_SYNC_EVENT)],
+    data: encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [reserve0, reserve1]),
+  });
+
+  it("are Uniswap's alone on ETH, asked for with the one-event filter the chain has always sent", async () => {
+    expect([...v2SyncEvents("ETH").values()]).toEqual([UNIV2_SYNC_EVENT]);
+    const blocks = branch(12);
+    const t = chainHarness(blocks);
+    const queries: object[] = [];
+    t.onLogs((_endpoint, query) => { queries.push(query); return []; });
+    const poller = createV2Poller({ pool: t.pool, tracker: new HeadTracker({ pool: t.pool, config: t.config }), config: t.config,
+      stream: createV2Stream({ chain: "ETH", reorgDepth: t.config.reorgDepth, initial: { cursor: blocks[9]!, states: new Map() } }) });
+    await poller.poll(); await poller.poll();
+    expect(queries.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      expect(query).toMatchObject({ event: UNIV2_SYNC_EVENT });
+      expect(query).not.toHaveProperty("events");
+    }
+  });
+
+  it("are asked for together on BASE, in one filter of both", async () => {
+    const blocks = branch(12);
+    const t = chainHarness(blocks);
+    const config = { ...t.config, chain: "BASE" as const };
+    const queries: { events?: readonly AbiEvent[] }[] = [];
+    t.onLogs((_endpoint, query: object) => { queries.push(query); return []; });
+    const poller = createV2Poller({ pool: t.pool, tracker: new HeadTracker({ pool: t.pool, config }), config,
+      stream: createV2Stream({ chain: "BASE", reorgDepth: config.reorgDepth, initial: { cursor: blocks[9]!, states: new Map() } }) });
+    await poller.poll(); await poller.poll();
+    expect(queries.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      expect(query.events).toEqual([UNIV2_SYNC_EVENT, AERODROME_SYNC_EVENT]);
+      expect(query).not.toHaveProperty("event");
+    }
+  });
+
+  it("add Aerodrome's wider Sync on BASE, where one stream applies both", () => {
+    expect([...v2SyncEvents("BASE").keys()]).toEqual([toEventSelector(UNIV2_SYNC_EVENT), toEventSelector(AERODROME_SYNC_EVENT)]);
+    const held = { reserve0: 1n, reserve1: 2n, blockNumber: 9n };
+    const s = createV2Stream({ chain: "BASE", reorgDepth: 4, initial: { cursor: chain[9]!, states: new Map([[pair, held], [pairB, held]]) } });
+    expect(apply(s, 10, [sync(10, pair, 3n, 4n), wideSync(pairB, 2n ** 200n, 7n, 1)])).toMatchObject({ appliedLogs: 2 });
+    expect(s.getState(pair)).toEqual({ reserve0: 3n, reserve1: 4n, blockNumber: 10n });
+    expect(s.getState(pairB)).toEqual({ reserve0: 2n ** 200n, reserve1: 7n, blockNumber: 10n });
+  });
+
+  it("fail an ETH page holding a Sync the chain's query never asked for", () => {
+    const s = stream();
+    expect(() => apply(s, 10, [wideSync(pair, 3n, 4n)])).toThrow("not a Sync this stream asked for");
+    expect(s.cursor()).toMatchObject({ number: 9n, hash: chain[9]!.hash });
   });
 });
 

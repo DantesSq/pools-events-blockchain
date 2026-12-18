@@ -120,7 +120,26 @@ export type WireV4Pool = WirePoolBase & WireTicks & {
   protocolFee: number;
 };
 
-export type WirePool = WireV2Pool | WireV3Pool | WireV4Pool;
+/**
+ * A pool of a Solidly fork (Aerodrome's v2), in the `v2` stream beside the `v2` records. It is a
+ * family of its own because neither of its curves is Uniswap's to the wei, so a reader that knows
+ * only `v2` must not price it: such a reader's `parsePool` answers null for this family.
+ */
+export type WireSolidlyPool = WirePoolBase & {
+  family: "solidly";
+  factory: string;
+  reserve0: string;
+  reserve1: string;
+  /** false: `x·y=k`, the fee taken off the input first; true: `x³y+y³x=k`. Fixed when the pool was made. */
+  stable: boolean;
+  /**
+   * Bips of the input. The factory's to set and read from it about once a minute, so a change shows
+   * up to that late; it rewrites the record without moving `block`.
+   */
+  feeBps: number;
+};
+
+export type WirePool = WireV2Pool | WireSolidlyPool | WireV3Pool | WireV4Pool;
 
 export type WireEpoch = { v: number; epoch: number; startedAt: number };
 
@@ -205,8 +224,10 @@ export function parsePool(json: string | null): WirePool | null {
   const value = parseVersioned(json);
   if (!value || typeof value.stream !== "string" || typeof value.id !== "string") return null;
   if (!isToken(value.token0) || !isToken(value.token1) || typeof value.block !== "number") return null;
-  if (value.family === "v2") {
-    return isDecimal(value.reserve0) && isDecimal(value.reserve1) && typeof value.feeBps === "number" ? (value as WireV2Pool) : null;
+  if (value.family === "v2" || value.family === "solidly") {
+    if (!isDecimal(value.reserve0) || !isDecimal(value.reserve1) || typeof value.feeBps !== "number") return null;
+    if (value.family === "v2") return value as WireV2Pool;
+    return typeof value.stable === "boolean" ? (value as WireSolidlyPool) : null;
   }
   if (value.family !== "v3" && value.family !== "v4") return null;
   if (!isDecimal(value.sqrtPriceX96) || !isDecimal(value.liquidity) || typeof value.tick !== "number" || typeof value.tickSpacing !== "number") return null;

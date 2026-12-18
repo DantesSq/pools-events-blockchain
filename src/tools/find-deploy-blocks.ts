@@ -37,7 +37,8 @@ for (const { target } of discoveryDeployments(config.chain)) {
 
 const WETH_ABI = parseAbi(["function WETH() view returns (address)"]);
 console.log(`\nwrappedNative in config: ${config.wrappedNative.address}`);
-for (const venue of allV2Venues().filter((v) => v.deployment.chain === config.chain)) {
+// only Uniswap's router is known to answer `WETH()`; Aerodrome's source names it `weth()` (not called)
+for (const venue of allV2Venues().filter((v) => v.deployment.chain === config.chain && v.protocol.flavor === "univ2")) {
   const weth = await pool.use({ role: "state" }, (client) =>
     client.readContract({ address: venue.deployment.router, abi: WETH_ABI, functionName: "WETH" })
   );
