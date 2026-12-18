@@ -223,6 +223,29 @@ describe("v4 workflow", () => {
     expect(run.workflow.stream!.getState(ETH_USDC.poolId)).toMatchObject({ tick: 40, blockNumber: BigInt(far) });
   });
 
+  it("takes the replay limit the chain sets", async () => {
+    const x = setup();
+    Object.assign(x.config, { v4ReplayLimitBlocks: 10 });
+    const run = start(x);
+    await cycle(run);
+    x.setAll(branch(22));
+    expect(await cycle(run)).toMatchObject({ kind: "polled", poll: { kind: "processed", cursor: { number: 22n } } });
+    x.setAll(branch(33));
+    expect(await cycle(run)).toMatchObject({ kind: "snapshotted", reason: "gap", cursor: { number: 33n } });
+  });
+
+  it("with a read limit fills its stream over several steps (D68)", async () => {
+    const x = setup();
+    Object.assign(x.config, { poolReadsPerStep: 2 });
+    const run = start(x);
+    expect(await cycle(run)).toMatchObject({ kind: "snapshotted", pools: { admitted: 2, eligible: 3, waiting: 1 } });
+    x.setAll(branch(13));
+    const filled = await cycle(run);
+    expect(filled).toMatchObject({ kind: "polled", pools: { admitted: 1, waiting: 0 } });
+    expect("filling" in filled && filled.filling).toBeFalsy();
+    expect(run.workflow.stream!.statuses().size).toBe(3);
+  });
+
   it("recovers from a reorg below its start block with a new snapshot", async () => {
     const x = setup();
     const run = start(x);

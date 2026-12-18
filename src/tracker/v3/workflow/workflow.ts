@@ -12,6 +12,7 @@ import type { RpcPool } from "../../providers/pool";
 import { isCheckpointDue } from "../../state/checkpoints/due";
 import { saveCheckpoint } from "../../state/checkpoints/save";
 import type { PollResult } from "../../state/poll";
+import { ReadBatches } from "../../state/read-batches";
 import { RegistryPools } from "../../state/registry-pools";
 import type { PoolId } from "../../state/undo-journal";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
@@ -19,19 +20,20 @@ import { updateTrackedV3Pools, type V3PoolsUpdate } from "../selection";
 import { createV3Poller, createV3Stream, encodeV3State, v3StateEvents, type V3Poller, type V3Stream } from "../state";
 import { restoreV3Stream } from "./restore";
 
-type Tracked = { stream: V3Stream; poller: V3Poller };
+type Tracked = { stream: V3Stream; poller: V3Poller; batches: ReadBatches };
 type Start = "start" | "recovery";
 
 export type V3StepResult =
   | { kind: "restored"; reason: Start; cursor: Readonly<BlockRef> }
   | { kind: "snapshotted"; reason: Start | "gap"; cursor: Readonly<BlockRef>; pools: V3PoolsUpdate; checkpoint: Readonly<BlockRef> }
-  | { kind: "polled"; poll: PollResult; pools?: V3PoolsUpdate; checkpoint?: Readonly<BlockRef> };
+  /** `filling`: the stream does not hold every pool yet that it should (`ReadBatches`) */
+  | { kind: "polled"; poll: PollResult; pools?: V3PoolsUpdate; checkpoint?: Readonly<BlockRef>; filling?: boolean };
 
 export type V3WorkflowOptions = {
   db: TrackerDb;
   pool: RpcPool;
   tracker: HeadTracker;
-  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3">;
+  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3" | "poolReadsPerStep">;
   tip?: Pick<TipPools, "pools">;
   /** the ban list (D65): its pools are asked for on every step, so a ban or its lifting shows on the next one */
   bans?: Pick<BanList, "pools">;
@@ -109,7 +111,7 @@ export class V3Workflow {
         const due = isCheckpointDue(this.lastSaved, tracked.stream.cursor(), this.checkpointEvery);
         // uninitialized pools are read again only on the steps that save a checkpoint
         const pools = await this.update(tracked, whitelist, due);
-        return { kind: "polled", poll, pools, checkpoint: due ? this.save(tracked.stream) : undefined };
+        return { kind: "polled", poll, pools, checkpoint: due ? this.save(tracked.stream) : undefined, filling: tracked.batches.filling || undefined };
       }
 
       // initialized, waiting, retry: the cursor did not move to a new head, so there is nothing to admit at
@@ -142,15 +144,17 @@ export class V3Workflow {
 
   private track(stream: V3Stream): Tracked {
     const { pool, tracker, config, metrics, blockLogs } = this.options;
-    return { stream, poller: createV3Poller({ pool, tracker, config, stream, metrics, blockLogs }) };
+    return { stream, poller: createV3Poller({ pool, tracker, config, stream, metrics, blockLogs }), batches: new ReadBatches(config.poolReadsPerStep) };
   }
 
   /** `recheck` reads the pools known to be uninitialized again; otherwise they are left out. */
   private async update(tracked: Tracked, whitelist: EffectiveWhitelist, recheck: boolean): Promise<V3PoolsUpdate> {
     const { pool, config, bans } = this.options;
-    const pools = await updateTrackedV3Pools({ registry: this.registry, pool, multicall3: config.multicall3, whitelist, stream: tracked.stream, poller: tracked.poller,
+    const pools = await updateTrackedV3Pools({ registry: this.registry, pool, multicall3: config.multicall3, whitelist, stream: tracked.stream, poller: tracked.poller, batches: tracked.batches,
       uninitialized: recheck ? new Set() : this.uninitialized, banned: bans?.pools(streamIdOf(tracked.stream.scope)) });
-    if (recheck) this.uninitialized = new Set(pools.uninitialized);
+    // those a limited step had no room for are still known to be uninitialized: their turn comes at a later recheck
+    const { leftOut } = tracked.batches;
+    if (recheck) this.uninitialized = new Set([...pools.uninitialized, ...[...this.uninitialized].filter((poolId) => leftOut.has(poolId))]);
     else for (const poolId of pools.uninitialized) this.uninitialized.add(poolId);
     return pools;
   }

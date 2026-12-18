@@ -30,6 +30,14 @@ describe("next head poll", () => {
     expect(nextPollDelayMs(slots, undefined, "still", at(1))).toBe(12_000);
   });
 
+  it("counts from the cycle's start on a chain with head sockets, at once when it took longer, and from its end after a failure", () => {
+    const sockets = { ...fixed, headSockets: [] };
+    expect(nextPollDelayMs(sockets, head(1_000n), "moved", at(10) + 700, at(10))).toBe(1_300);
+    expect(nextPollDelayMs(sockets, head(1_000n), "still", at(13), at(10))).toBe(0);
+    expect(nextPollDelayMs(sockets, head(1_000n), "failed", at(10) + 700, at(10))).toBe(2_000);
+    expect(nextPollDelayMs(fixed, head(1_000n), "moved", at(10) + 700, at(10))).toBe(2_000);
+  });
+
   it("refuses a delay that is not a whole number of milliseconds", () => {
     expect(() => nextPollDelayMs({ ...slots, headPollDelayMs: -1 }, head(1_000n), "moved", at(1))).toThrow("Invalid head poll delay");
     expect(() => nextPollDelayMs({ ...slots, headPollDelayMs: 0.5 }, head(1_000n), "moved", at(1))).toThrow("Invalid head poll delay");

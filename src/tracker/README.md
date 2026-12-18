@@ -30,12 +30,18 @@ poller re-reads its end header and the head before applying it. When no endpoint
 hash (the block was orphaned after the head poll, or has not reached them), the page fails as
 `head-moved` and the poller retries after the next head poll.
 
+A chain with `headSockets` (D68, none yet) reads no block on its own. `logs/tip-read.ts` asks once a
+cycle for every reader's events from the last finished block to `latest`; `logs/tip-answers.ts` keeps
+the answers while the journal holds their last block, and `BlockLogs.held` gives a reader all the
+blocks they cover as one page. The headers come from the sockets (`logs/socket-feed.ts`), and over
+HTTP only for those nobody pushed, so the same path runs without any socket.
+
 Header questions go to the head journal first (`logs/canonical.ts`: `canonicalHeader`, `checkPin`).
 The journal is the chain as the cycle's head poll verified it; a reorg after that poll is handled by
 the next cycle, through a rollback. The network is asked for a height the journal does not hold, and
 for what is pinned to a block number: a range page, a snapshot batch, a restored checkpoint.
-A timer triggers polling. A future header subscription can trigger the same operation;
-it must not supply logs or advance processing on its own.
+A timer triggers polling. A header subscription supplies headers only: it neither supplies logs nor
+advances processing on its own.
 
 ## Responsibilities
 

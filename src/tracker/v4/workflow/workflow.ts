@@ -13,25 +13,27 @@ import type { RpcPool } from "../../providers/pool";
 import { isCheckpointDue } from "../../state/checkpoints/due";
 import { saveCheckpoint } from "../../state/checkpoints/save";
 import type { PollResult } from "../../state/poll";
+import { ReadBatches } from "../../state/read-batches";
 import { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { updateTrackedV4Pools, type V4PoolsUpdate } from "../selection";
 import { createV4Poller, createV4Stream, encodeV4State, type V4Poller, type V4Stream } from "../state";
 import { restoreV4Stream } from "./restore";
 
-type Tracked = { stream: V4Stream; poller: V4Poller };
+type Tracked = { stream: V4Stream; poller: V4Poller; batches: ReadBatches };
 type Start = "start" | "recovery";
 
 export type V4StepResult =
   | { kind: "restored"; reason: Start; cursor: Readonly<BlockRef> }
   | { kind: "snapshotted"; reason: Start | "gap"; cursor: Readonly<BlockRef>; pools: V4PoolsUpdate; checkpoint: Readonly<BlockRef> }
-  | { kind: "polled"; poll: PollResult; pools?: V4PoolsUpdate; checkpoint?: Readonly<BlockRef> };
+  /** `filling`: the stream does not hold every pool yet that it should (`ReadBatches`) */
+  | { kind: "polled"; poll: PollResult; pools?: V4PoolsUpdate; checkpoint?: Readonly<BlockRef>; filling?: boolean };
 
 export type V4WorkflowOptions = {
   db: TrackerDb;
   pool: RpcPool;
   tracker: HeadTracker;
-  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks">;
+  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "v4ReplayLimitBlocks" | "poolReadsPerStep">;
   deployment: Pick<V4Deployment, "poolManager" | "stateView" | "multicall3">;
   tip?: Pick<TipPools, "pools">;
   /** the ban list (D65): its pools are asked for on every step, so a ban or its lifting shows on the next one */
@@ -106,7 +108,7 @@ export class V4Workflow {
       case "processed": {
         const pools = await this.update(tracked, whitelist);
         const due = isCheckpointDue(this.lastSaved, tracked.stream.cursor(), this.checkpointEvery);
-        return { kind: "polled", poll, pools, checkpoint: due ? this.save(tracked.stream) : undefined };
+        return { kind: "polled", poll, pools, checkpoint: due ? this.save(tracked.stream) : undefined, filling: tracked.batches.filling || undefined };
       }
 
       // initialized, waiting, retry: the cursor did not move to a new head, so there is nothing to admit at
@@ -139,14 +141,17 @@ export class V4Workflow {
 
   private track(stream: V4Stream): Tracked {
     const { pool, tracker, config, metrics, blockLogs } = this.options;
-    return { stream, poller: createV4Poller({ pool, tracker, config, stream, metrics, blockLogs }) };
+    return {
+      stream, batches: new ReadBatches(config.poolReadsPerStep),
+      poller: createV4Poller({ pool, tracker, config, stream, metrics, blockLogs, replayLimitBlocks: config.v4ReplayLimitBlocks }),
+    };
   }
 
   private update(tracked: Tracked, whitelist: EffectiveWhitelist): Promise<V4PoolsUpdate> {
     const { pool, deployment, bans } = this.options;
     // the ban list names a stream as the Redis contract does
     const banned = bans?.pools(streamIdOf(tracked.stream.scope));
-    return updateTrackedV4Pools({ registry: this.registry, pool, deployment, whitelist, stream: tracked.stream, poller: tracked.poller, banned });
+    return updateTrackedV4Pools({ registry: this.registry, pool, deployment, whitelist, stream: tracked.stream, poller: tracked.poller, batches: tracked.batches, banned });
   }
 
   private save(stream: V4Stream): Readonly<BlockRef> {

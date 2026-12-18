@@ -1,7 +1,8 @@
 import { mock } from "bun:test";
 import { appendFileSync } from "node:fs";
-import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, erc20Abi, multicall3Abi, toHex, type Address, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, erc20Abi, multicall3Abi, toEventSelector, toHex, type Address, type Hex } from "viem";
 import { getChainConfig } from "@/chains";
+import { UNIV2_SYNC_EVENT } from "@/pools/v2/protocols/univ2-abi";
 import { address, hash, initializeLog, pairLog, v2, v4 } from "../../discovery/__tests__/creation-fixtures";
 
 const originalConfig = getChainConfig;
@@ -13,14 +14,28 @@ const laggingHead = scenario === "lagging-head";
  * keeps asking for it. The other scenarios poll a chain without slots every 10 ms.
  */
 const lateBlock = scenario === "late-block" || laggingHead;
+/** a chain with `headSockets`: the test's own socket server, or none when it names no URL */
+const headSocketUrl = process.env.RUNNER_TEST_HEAD_SOCKET;
+const headSockets = scenario === "head-sockets" ? (headSocketUrl ? [{ url: headSocketUrl, probedAt: "2026-12-17" }] : []) : undefined;
 mock.module("@/chains", () => ({ getChainConfig: (chain: string) => {
   const config = originalConfig(chain);
-  return { ...config, reorgDepth: 3, pollIntervalMs: 10, headPollDelayMs: lateBlock ? config.headPollDelayMs : undefined,
+  return { ...config, reorgDepth: 3, pollIntervalMs: 10, headPollDelayMs: lateBlock ? config.headPollDelayMs : undefined, headSockets,
     getLogs: { ...config.getLogs, initialRange: 30_000_000, maxRange: 30_000_000 },
     rpcs: config.rpcs.map((rpc) => ({ ...rpc, maxRequestsPerSecond: 10_000,
-      measured: { ...rpc.measured, maxLogsRangeBySparseTopic: 30_000_000, maxLogsRangeByAddress: 30_000_000 } })) };
+      measured: { ...rpc.measured, maxLogsRangeBySparseTopic: 30_000_000, maxLogsRangeByAddress: 30_000_000,
+        ...(headSockets ? { maxLogsRangeByDenseTopic: 30_000_000 } : {}) } })) };
 } }));
 const pin = v4.deployBlock + 100n;
+
+/** the tip read of a chain with `headSockets`: a log in every block from the one asked for to the head, of a pair nobody tracks */
+function tipLogs(from: bigint) {
+  const logs = [];
+  for (let number = from; number <= pin + 32n; number++) {
+    logs.push({ address: address(9), topics: [toEventSelector(UNIV2_SYNC_EVENT)], data: encodeAbiParameters([{ type: "uint112" }, { type: "uint112" }], [1n, 2n]),
+      blockNumber: toHex(number), blockHash: hash(`block:${number}`), transactionHash: hash(`tip:${number}`), transactionIndex: "0x0", logIndex: "0x0", removed: false });
+  }
+  return logs;
+}
 
 function pairCount(factory: Address) {
   return encodeAbiParameters([{ type: "uint256" }], [scenario === "bad-count" ? 2n : factory.toLowerCase() === v2.target.sourceAddress ? 1n : 0n]);
@@ -73,6 +88,7 @@ globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
         if (scenario === "SIGTERM" && logReads === 1) { process.kill(process.pid, "SIGTERM"); await Bun.sleep(20); }
         // head discovery asks for every registered deployment at once; the fixture holds one v2 pair and one v4 pool at the pin
         const filter = request.params[0];
+        if (headSockets && filter.toBlock === "latest") return reply(tipLogs(BigInt(filter.fromBlock)));
         // a query by topic alone (the v2 and v3 state streams) finds no state logs in the fixture
         if (!filter.address) return reply([]);
         const requested = new Set([filter.address].flat().map((entry: string) => entry.toLowerCase()));

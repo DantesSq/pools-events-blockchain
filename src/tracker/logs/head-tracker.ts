@@ -1,33 +1,44 @@
 import type { Hash } from "viem";
 import type { ChainConfig } from "@/chains/types";
 import type { NormalizedChain } from "@/types/chains";
+import type { BlockRef } from "../discovery/types";
 import { RpcError } from "../providers/errors";
 import type { RpcPool } from "../providers/pool";
+import type { TipRead } from "./tip-read";
 import type { BlockHeader, HeadUpdate } from "./types";
 
-function headerFrom(block: { number: bigint | null; hash: Hash | null; parentHash: Hash; timestamp?: bigint }, method: string): BlockHeader {
+/** `exclude`: the endpoints that gave the block, for a check by another. `confirmed`: two operators have given it already. */
+type Observation = { observed: BlockHeader; exclude: readonly string[]; confirmed: boolean };
+
+export function headerFrom(block: { number: bigint | null; hash: Hash | null; parentHash: Hash; timestamp?: bigint }, method: string): BlockHeader {
   if (block.number === null || block.hash === null || block.number < 0n) {
     throw new RpcError("Head request did not return a mined block", { method, knownKind: "behind-head" });
   }
   return Object.freeze({ number: block.number, hash: block.hash, parentHash: block.parentHash, timestamp: block.timestamp });
 }
 
+/**
+ * With `tipRead` (a chain with `headSockets`, D68) the head is the newest block its range read found
+ * a log in, and the headers are the pushed ones; HTTP is asked only for those nobody pushed.
+ */
 export class HeadTracker {
   readonly chain: NormalizedChain;
   private readonly pool: RpcPool;
+  private readonly tipRead: Pick<TipRead, "read" | "header"> | undefined;
   private readonly depth: number;
   private readonly capacity: number;
   private journal: BlockHeader[] = [];
   private pending: Promise<HeadUpdate> | undefined;
   private lowerHeadConfirmation: BlockHeader | undefined;
 
-  constructor(options: { pool: RpcPool; config: Pick<ChainConfig, "chain" | "reorgDepth"> }) {
+  constructor(options: { pool: RpcPool; config: Pick<ChainConfig, "chain" | "reorgDepth">; tipRead?: Pick<TipRead, "read" | "header"> }) {
     const depth = options.config.reorgDepth;
     if (!Number.isSafeInteger(depth) || depth < 1 || depth >= Number.MAX_SAFE_INTEGER) {
       throw new Error("Invalid reorg depth");
     }
     this.chain = options.config.chain;
     this.pool = options.pool;
+    this.tipRead = options.tipRead;
     this.depth = depth;
     this.capacity = depth + 1;
   }
@@ -48,14 +59,30 @@ export class HeadTracker {
     return operation;
   }
 
-  /** A parent the journal already holds costs no request: a hash commits to its whole header. */
+  private async observe(): Promise<Observation> {
+    if (this.tipRead) {
+      const { block, header, exclude } = await this.tipRead.read(this.journal);
+      return { observed: header ?? await this.headerAt(block.number, exclude, block), exclude, confirmed: true };
+    }
+    return this.pool.use({ role: "head" }, async (client, endpoint) => ({
+      observed: headerFrom(await client.getBlock({ blockTag: "latest", includeTransactions: false }), "eth_getBlockByNumber"),
+      exclude: endpoint.eligibleEndpointCount > 1 ? [endpoint.url] : [],
+      confirmed: false,
+    }));
+  }
+
+  private async confirm({ observed, exclude, confirmed }: Observation): Promise<void> {
+    if (!confirmed) await this.headerAt(observed.number, exclude, observed);
+  }
+
+  /** A parent the journal or the tip read already holds costs no request: a hash commits to its whole header. */
   private async parentOf(child: BlockHeader): Promise<BlockHeader> {
-    const journaled = this.journal.find((header) => header.hash === child.parentHash);
-    if (journaled) {
-      if (journaled.number + 1n !== child.number) {
+    const known = this.journal.find((header) => header.hash === child.parentHash) ?? this.tipRead?.header(child.parentHash);
+    if (known) {
+      if (known.number + 1n !== child.number) {
         throw new RpcError("Parent header does not link to its child", { method: "eth_getBlockByNumber", knownKind: "behind-head" });
       }
-      return journaled;
+      return known;
     }
     return this.pool.use({ role: "head" }, async (client) => {
       const parent = headerFrom(await client.getBlock({ blockHash: child.parentHash, includeTransactions: false }), "eth_getBlockByHash");
@@ -66,7 +93,7 @@ export class HeadTracker {
     });
   }
 
-  private async headerAt(number: bigint, exclude: readonly string[], expected?: BlockHeader): Promise<BlockHeader> {
+  private async headerAt(number: bigint, exclude: readonly string[], expected?: BlockRef & { parentHash?: Hash }): Promise<BlockHeader> {
     return this.pool.use({ role: "head", exclude }, async (client) => {
       const header = headerFrom(await client.getBlock({ blockNumber: number, includeTransactions: false }), "eth_getBlockByNumber");
       if (header.number !== number) {
@@ -75,7 +102,7 @@ export class HeadTracker {
       if (expected && header.hash !== expected.hash) {
         throw new RpcError("Observed block is no longer canonical", { method: "eth_getBlockByNumber", knownKind: "head-moved" });
       }
-      if (expected && header.parentHash !== expected.parentHash) {
+      if (expected?.parentHash !== undefined && header.parentHash !== expected.parentHash) {
         throw new RpcError("Block hash has inconsistent header fields", { method: "eth_getBlockByNumber", knownKind: "behind-head" });
       }
       return header;
@@ -93,18 +120,18 @@ export class HeadTracker {
   }
 
   private async commitBranch(
-    observed: BlockHeader,
+    observation: Observation,
     ancestorIndex: number,
     added: BlockHeader[],
     candidate: BlockHeader[],
-    exclude: readonly string[],
     confirmation: BlockHeader | undefined
   ): Promise<HeadUpdate> {
+    const { observed } = observation;
     const previous = this.journal.at(-1)!;
     const ancestor = this.journal[ancestorIndex]!;
     const removed = this.journal.slice(ancestorIndex + 1).reverse();
     const range = { from: ancestor.number + 1n, to: observed.number };
-    await this.headerAt(observed.number, exclude, observed);
+    await this.confirm(observation);
     if (observed.number < previous.number && (
       !confirmation || confirmation.hash !== observed.hash || confirmation.number !== observed.number || confirmation.parentHash !== observed.parentHash
     )) {
@@ -121,15 +148,13 @@ export class HeadTracker {
   private async update(): Promise<HeadUpdate> {
     const confirmation = this.lowerHeadConfirmation;
     this.lowerHeadConfirmation = undefined;
-    const { observed, exclude } = await this.pool.use({ role: "head" }, async (client, endpoint) => ({
-      observed: headerFrom(await client.getBlock({ blockTag: "latest", includeTransactions: false }), "eth_getBlockByNumber"),
-      exclude: endpoint.eligibleEndpointCount > 1 ? [endpoint.url] : [],
-    }));
+    const observation = await this.observe();
+    const { observed, exclude } = observation;
     const previous = this.journal.at(-1);
 
     if (!previous) {
       const initial = await this.rebuild(observed);
-      await this.headerAt(observed.number, exclude, observed);
+      await this.confirm(observation);
       this.journal = initial;
       return { kind: "initialized", head: observed };
     }
@@ -161,9 +186,9 @@ export class HeadTracker {
         }
         const candidate = await this.rebuild(observed);
         await this.headerAt(retained.number, exclude, retained);
-        return this.commitBranch(observed, index, candidate.filter((header) => header.number > retained.number), candidate, exclude, confirmation);
+        return this.commitBranch(observation, index, candidate.filter((header) => header.number > retained.number), candidate, confirmation);
       }
-      await this.headerAt(observed.number, exclude, observed);
+      await this.confirm(observation);
       return { kind: "recovery-required", head: previous, observed, reason: "no-common-ancestor" };
     }
 
@@ -180,10 +205,10 @@ export class HeadTracker {
           throw new RpcError("Ancestor hash has inconsistent header fields", { method: "eth_getBlockByHash", knownKind: "behind-head" });
         }
         const added = branch.reverse();
-        return this.commitBranch(observed, index, added, [...this.journal.slice(0, index + 1), ...added], exclude, confirmation);
+        return this.commitBranch(observation, index, added, [...this.journal.slice(0, index + 1), ...added], confirmation);
       }
       if (cursor.number <= oldest.number) {
-        await this.headerAt(observed.number, exclude, observed);
+        await this.confirm(observation);
         return { kind: "recovery-required", head: previous, observed, reason: "no-common-ancestor" };
       }
       branch.push(cursor);

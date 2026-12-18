@@ -18,7 +18,8 @@ import type { LogPage, LogSource } from "./types";
  * (catch-up) are read by range. `tipByBlockHash: false` keeps everything on ranges.
  * By hash costs one request per block, a range page two (logs + head guard), so a reader that stays
  * well behind the head (discovery) sets `maxBlocksByHash` and takes one range page for longer requests.
- * With `blockLogs`, a block read by hash comes from the copy every reader of the chain shares (D55).
+ * With `blockLogs`, a block read by hash comes from the copy every reader of the chain shares (D55),
+ * and blocks the tip's range reads already hold come as one page with no request at all (D68).
  */
 export class JournalLogSource implements LogSource {
   readonly chain: NormalizedChain;
@@ -51,6 +52,8 @@ export class JournalLogSource implements LogSource {
 
   async page(request: LogRangeRequest): Promise<LogPage> {
     const { fromBlock, toBlock, streamId: _streamId, shape: _shape, ...filter } = request;
+    const held = this.blockLogs?.held(fromBlock, toBlock, filter as LogFilter);
+    if (held) return held;
     const tooLong = this.maxBlocksByHash !== undefined && toBlock - fromBlock + 1n > this.maxBlocksByHash;
     if (!this.byHash || tooLong) return this.ranges.page(request);
     if (fromBlock < 0n || toBlock < fromBlock) {

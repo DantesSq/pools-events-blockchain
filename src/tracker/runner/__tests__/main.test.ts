@@ -13,9 +13,10 @@ import { recordCoverage } from "../../db/repositories/coverage";
 import { listPoolBans } from "../../db/repositories/pool-bans";
 import { listTokens } from "../../db/repositories/tokens";
 import { WriterLock } from "../../db/writer-lock";
-import { v4 } from "../../discovery/__tests__/creation-fixtures";
+import { hash, v4 } from "../../discovery/__tests__/creation-fixtures";
 import { discoveryStreamId } from "../../discovery/run/streams";
 import { discoveryDeployments } from "../../discovery/targets";
+import { HeadServer } from "../../logs/__tests__/head-server";
 
 const directories: string[] = [];
 afterEach(() => { for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true }); });
@@ -344,5 +345,34 @@ describe("full runner", () => {
     // the signal lands in the second cycle's head poll; with the head unchanged that cycle still steps, needing no request
     expect(t.report).toMatchObject({ status: "stopped", stopReason: "SIGTERM", cycles: 2, lastStep: { kind: "polled", poll: { kind: "processed" } } });
     expect(t.report.finalCheckpoint).toEqual(t.report.lastStep.poll.cursor);
+  });
+  it("on a chain with head sockets takes the head and every family's logs from one read a cycle, and ends by itself (D68)", async () => {
+    const head = pin + 32n;
+    const pushed = [head - 3n, head - 2n, head - 1n, head].map((number) => ({ number, hash: hash(`block:${number}`), parentHash: hash(`block:${number - 1n}`), timestamp: 1_000n }));
+    const server = new HeadServer(pushed);
+    process.env.RUNNER_TEST_HEAD_SOCKET = server.url;
+    try {
+      const t = await run(["ETH", "--max-requests=500", "--max-seconds=2"], "head-sockets");
+      expect(t.report).toMatchObject({ status: "stopped", stopReason: "time-budget", failedCycles: 0, sockets: [{ open: true, heads: 4, losses: 0 }],
+        lastStep: { kind: "polled", poll: { kind: "processed", head: { number: head.toString() } } },
+        lastV4Steps: [{ step: { kind: "polled", poll: { kind: "processed" } } }], lastV3Step: { step: { kind: "polled", poll: { kind: "processed" } } } });
+      const requests = readFileSync(join(t.cwd, "rpc-audit.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      const logReads = requests.filter(({ method }) => method === "eth_getLogs");
+      const tipReads = logReads.filter(({ params }) => params[0].toBlock === "latest");
+      expect(tipReads.length).toBe(t.report.tipReads.reads);
+      expect(t.report.cycles).toBeGreaterThan(1);
+      // no block is read by its hash, no family asks for its own logs, and nobody asks for the latest block
+      expect(logReads.some(({ params }) => params[0].blockHash)).toBe(false);
+      expect(logReads.length - tipReads.length).toBeLessThanOrEqual(2);
+      expect(requests.some(({ method, params }) => method === "eth_getBlockByNumber" && params[0] === "latest")).toBe(false);
+    } finally {
+      delete process.env.RUNNER_TEST_HEAD_SOCKET;
+      server.stop();
+    }
+  });
+  it("on such a chain without any socket asks for the headers itself, and ends by itself with --once", async () => {
+    const t = await run(full, "head-sockets");
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ status: "completed", cycles: 1, sockets: [], tipReads: { reads: 1, windowReads: 1, confirmedByHttp: 1, confirmedBySocket: 0 } });
   });
 });

@@ -3,8 +3,11 @@ import type { PoolId } from "./undo-journal";
 
 export type MembershipPlan = { admit: PoolId[]; evict: PoolId[]; resync: PoolId[] };
 
-/** what one update of a stream's pools did; a `failed` pool could not be read and stays out, or stays resyncing */
-export type MembershipUpdate = { admitted: number; resynced: number; evicted: number; failed: PoolId[]; eligible: number };
+/**
+ * what one update of a stream's pools did; a `failed` pool could not be read and stays out, or stays
+ * resyncing. `waiting`: new pools left for the next steps, on a chain that limits the reads of one.
+ */
+export type MembershipUpdate = { admitted: number; resynced: number; evicted: number; failed: PoolId[]; eligible: number; waiting?: number };
 
 /** the difference between what the stream holds and what the rule says it should hold */
 export function planMembership(tracked: ReadonlyMap<PoolId, TrackedStatus>, eligible: ReadonlySet<PoolId>): MembershipPlan {

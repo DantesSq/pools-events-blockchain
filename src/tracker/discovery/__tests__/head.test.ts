@@ -47,7 +47,7 @@ class WorldLogSource implements LogSource {
 }
 
 /** Factory counts follow the fixture's `PairCreated` logs; `countOffsets` adds to one factory's answer. */
-function setup(options: { pin?: bigint; logs?: CreationLog[]; maxLag?: number } = {}) {
+function setup(options: { pin?: bigint; logs?: CreationLog[]; maxLag?: number; countEvery?: number } = {}) {
   const pin = { number: options.pin ?? v4.deployBlock + 100n, hash: hash("pin") };
   const db = openTrackerDb(":memory:"); databases.push(db); migrate(db);
   const logs = options.logs ?? [];
@@ -70,7 +70,7 @@ function setup(options: { pin?: bigint; logs?: CreationLog[]; maxLag?: number } 
   const source = new WorldLogSource(logs);
   const warnings: string[] = [];
   const discovery = new HeadDiscovery({ db, pool, logs: source,
-    config: { ...ETHEREUM, discoveryMaxLagBlocks: options.maxLag ?? ETHEREUM.discoveryMaxLagBlocks },
+    config: { ...ETHEREUM, discoveryMaxLagBlocks: options.maxLag ?? ETHEREUM.discoveryMaxLagBlocks, pairCountEveryBlocks: options.countEvery },
     tracker: { headers: () => headers }, log: { warn: (message) => warnings.push(message) } });
   /** moves the journal, and so the pin, `blocks` further */
   const advance = (blocks: bigint) => {
@@ -207,6 +207,14 @@ describe("head discovery's v2 factory counts", () => {
     t.advance(1n);
     await t.discovery.run();
     expect(blocksOf(t.multicalls)).toEqual([t.pin.number, t.pin.number + 128n]);
+  });
+
+  it("reads them as seldom as the chain sets", async () => {
+    const t = setup({ countEvery: 300 });
+    for (const deployment of all) cover(t.db, deployment, t.pin.number - 1n);
+    await t.discovery.run();
+    for (const blocks of [299n, 1n]) { t.advance(blocks); await t.discovery.run(); }
+    expect(blocksOf(t.multicalls)).toEqual([t.pin.number, t.pin.number + 300n]);
   });
 
   it("reads them every cycle while one differs from the registry, and stops once it matches", async () => {

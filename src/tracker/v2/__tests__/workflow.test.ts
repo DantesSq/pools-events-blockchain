@@ -215,6 +215,43 @@ describe("v2 workflow", () => {
     expect(await first).toMatchObject({ kind: "snapshotted" });
   });
 
+  it("with a read limit fills its stream over several steps, following the pairs it has, and again after a restart midway (D68)", async () => {
+    const x = setup({ interval: 1 });
+    Object.assign(x.config, { poolReadsPerStep: 1 });
+    const run = start(x);
+    expect(await cycle(run)).toMatchObject({ kind: "snapshotted", pairs: { admitted: 1, eligible: 3, waiting: 2 } });
+    const [firstPair] = [...run.workflow.stream!.statuses().keys()];
+    const chain = branch(13);
+    x.syncs.set(chain[13]!.hash, [[firstPair as Address, 5n, 6n]]);
+    x.setAll(chain);
+    expect(await cycle(run)).toMatchObject({ kind: "polled", filling: true, pairs: { admitted: 1, waiting: 1 } });
+    expect(run.workflow.stream!.getState(firstPair!)).toEqual({ reserve0: 5n, reserve1: 6n, blockNumber: 13n });
+
+    // its checkpoint holds two of the three pairs: the restored stream is filling until it has read the third
+    const restarted = start(x);
+    expect(await cycle(restarted)).toMatchObject({ kind: "restored", cursor: { number: 13n } });
+    expect(restarted.workflow.stream!.statuses().size).toBe(2);
+    x.setAll(branch(14));
+    const filled = await cycle(restarted);
+    expect(filled).toMatchObject({ kind: "polled", pairs: { admitted: 1, waiting: 0 } });
+    expect("filling" in filled && filled.filling).toBeFalsy();
+    expect(restarted.workflow.stream!.statuses().size).toBe(3);
+    expect(x.multicallCalls.map(({ blockNumber, contracts }) => [blockNumber, contracts])).toEqual([[12n, 1], [13n, 1], [14n, 1]]);
+  });
+
+  it("with a read limit is done filling once a pair that cannot be read was tried", async () => {
+    const x = setup();
+    Object.assign(x.config, { poolReadsPerStep: 2 });
+    x.reserves.delete(tgtWeth);
+    const run = start(x);
+    await cycle(run);
+    x.setAll(branch(13));
+    const step = await cycle(run);
+    expect(step).toMatchObject({ kind: "polled", pairs: { eligible: 3, waiting: 0 } });
+    expect("filling" in step && step.filling).toBeFalsy();
+    expect(run.workflow.stream!.statuses().size).toBe(2);
+  });
+
   for (const interval of [undefined, 0, 1.5]) it(`refuses checkpoint interval ${interval}`, () => {
     const x = setup();
     const tracker = new HeadTracker({ pool: x.pool, config: x.config });

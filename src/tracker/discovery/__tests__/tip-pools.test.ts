@@ -115,6 +115,13 @@ describe("pools created after discovery's pin", () => {
     expect(world.requests).toEqual([]);
   });
 
+  it("reads a deployment as far behind as the chain's own limit allows", async () => {
+    const { world, chain } = setup([pairLog({ blockNumber: pin + 31n })]);
+    const tip = new TipPools({ logs: world, config: { chain: "ETH", newPoolLagBlocks: 40 }, tracker: { headers: () => chain.headers }, log: quiet });
+    expect(await tip.update(discovered(pin, [[v2, pin - 40n], [v3, pin - 41n]]))).toBe(1);
+    expect(world.requests.map(({ fromBlock, toBlock, address: asked }) => [fromBlock, toBlock, asked])).toEqual([[pin - 39n, pin + 32n, [v2.target.sourceAddress]]]);
+  });
+
   it("reads the tip again for a deployment that catches up", async () => {
     const { world, tip } = setup([pairLog({ blockNumber: pin + 31n }), initializeLog({ blockNumber: pin + 20n })]);
     await tip.update(discovered(pin, [[v2, pin], [v4, pin - 5n]]));

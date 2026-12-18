@@ -1,4 +1,5 @@
-import { createPublicClient, formatBlock, webSocket, type AbiEvent, type Hash, type RpcBlock } from "viem";
+import { createPublicClient, webSocket, type AbiEvent, type Hash } from "viem";
+import { subscribeHeads } from "@/tracker/logs/head-socket";
 import { createEndpointClient, type EndpointClient } from "@/tracker/providers/endpoint-client";
 import { RpcError } from "@/tracker/providers/errors";
 
@@ -58,12 +59,7 @@ export class HeadSocket implements PushFeed {
 
   async open(): Promise<void> {
     const client = createPublicClient({ transport: webSocket(this.url, { retryCount: 0 }) });
-    // not `watchBlocks`, which fetches every block it is told of
-    await client.transport.subscribe({
-      params: ["newHeads"],
-      onData: (data) => this.receive(data),
-      onError: (error) => console.warn(`[head-arrival] push: ${error instanceof Error ? error.message : String(error)}`),
-    });
+    await subscribeHeads(client, (block) => this.receive(seenBlock(block)), (reason) => console.warn(`[head-arrival] push: ${reason}`));
     const socket = await client.transport.getRpcClient();
     this.close = () => socket.close();
   }
@@ -76,12 +72,8 @@ export class HeadSocket implements PushFeed {
     this.close?.();
   }
 
-  private receive(data: unknown): void {
-    const atMs = Date.now();
-    const header = (data as { result?: RpcBlock }).result;
-    if (!header) return;
-    const block = seenBlock(formatBlock(header));
-    if (!this.arrivals.has(block.timestampMs)) this.arrivals.set(block.timestampMs, { atMs, block });
+  private receive(block: SeenBlock): void {
+    if (!this.arrivals.has(block.timestampMs)) this.arrivals.set(block.timestampMs, { atMs: Date.now(), block });
   }
 }
 

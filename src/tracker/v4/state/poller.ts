@@ -14,16 +14,19 @@ export type V4Poller = StatePoller<V4TrackedState, V4PoolEvent>;
  */
 export const V4_REPLAY_LIMIT_BLOCKS = 3_000n;
 
-export function v4GapAction(gap: StateGap): GapAction {
-  return gap.range.to - gap.range.from + 1n > V4_REPLAY_LIMIT_BLOCKS ? "resnapshot" : "replay";
+export function v4GapAction(gap: StateGap, replayLimit = V4_REPLAY_LIMIT_BLOCKS): GapAction {
+  return gap.range.to - gap.range.from + 1n > replayLimit ? "resnapshot" : "replay";
 }
 
+type V4PollerOptions = Omit<StatePollerOptions<V4TrackedState, V4PoolEvent>, "request" | "onGap"> & { replayLimitBlocks?: number };
+
 /** The state logs of the stream's PoolManager: one query answers for every pool inside it. */
-export function createV4Poller(options: Omit<StatePollerOptions<V4TrackedState, V4PoolEvent>, "request" | "onGap">): V4Poller {
+export function createV4Poller({ replayLimitBlocks, ...options }: V4PollerOptions): V4Poller {
   const poolManager = options.stream.scope.stream as Address;
+  const replayLimit = replayLimitBlocks === undefined ? undefined : BigInt(replayLimitBlocks);
   return new StatePoller({
     ...options,
     request: { streamId: `state:v4:${poolManager}`, shape: "address", address: poolManager, events: POOL_STATE_EVENTS },
-    onGap: v4GapAction,
+    onGap: (gap) => v4GapAction(gap, replayLimit),
   });
 }

@@ -2,6 +2,7 @@ import type { Address } from "viem";
 import { planRepairs } from "../../clmm/repairs";
 import type { RpcPool } from "../../providers/pool";
 import { planMembership, type MembershipUpdate } from "../../state/plan-membership";
+import { ReadBatches } from "../../state/read-batches";
 import type { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { readV3Snapshot, type V3Snapshot } from "../snapshot";
@@ -31,8 +32,10 @@ export async function updateTrackedV3Pools(options: {
   uninitialized: ReadonlySet<PoolId>;
   /** the ban list's pools of this stream (D65): a tracked one is evicted like one that left the whitelist */
   banned?: ReadonlySet<string>;
+  /** the stream's own, where a step's reads are limited */
+  batches?: ReadBatches;
 }): Promise<V3PoolsUpdate> {
-  const { registry, pool, multicall3, whitelist, stream, poller, uninitialized, banned } = options;
+  const { registry, pool, multicall3, whitelist, stream, poller, uninitialized, banned, batches = new ReadBatches() } = options;
 
   const eligible = selectV3Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.chain, banned);
   const repairs = planRepairs(stream.states(), eligible);
@@ -44,9 +47,11 @@ export async function updateTrackedV3Pools(options: {
   const { evicted } = stream.evict(plan.evict);
 
   // a drifted pool keeps its status: only a pool that is already resyncing is read as one
-  const drifted = repairs.drifted.filter((poolId) => statuses.get(poolId) === "synced");
-  const admit = plan.admit.filter((poolId) => !uninitialized.has(poolId));
-  const reads = [...admit, ...plan.resync, ...drifted].map((poolId) => eligible.get(poolId)!);
+  const { admit, resync, drifted } = batches.next({
+    admit: plan.admit.filter((poolId) => !uninitialized.has(poolId)), resync: plan.resync,
+    drifted: repairs.drifted.filter((poolId) => statuses.get(poolId) === "synced"),
+  });
+  const reads = [...admit, ...resync, ...drifted].map((poolId) => eligible.get(poolId)!);
 
   let snapshot: V3Snapshot = { states: new Map(), failed: [], uninitialized: [] };
   if (reads.length > 0) {
@@ -56,8 +61,10 @@ export async function updateTrackedV3Pools(options: {
     });
   }
 
+  batches.finish(snapshot.states);
+
   const admitted = admit.filter((poolId) => snapshot.states.has(poolId)).length;
-  const resynced = plan.resync.filter((poolId) => snapshot.states.has(poolId)).length;
+  const resynced = resync.filter((poolId) => snapshot.states.has(poolId)).length;
   const rebanded = drifted.filter((poolId) => snapshot.states.has(poolId)).length;
-  return { admitted, resynced, rebanded, evicted, failed: snapshot.failed, eligible: eligible.size, uninitialized: snapshot.uninitialized };
+  return { admitted, resynced, rebanded, evicted, failed: snapshot.failed, eligible: eligible.size, uninitialized: snapshot.uninitialized, waiting: batches.waiting };
 }

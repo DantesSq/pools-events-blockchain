@@ -13,9 +13,9 @@ const TIP_STREAM_ID = "discovery:tip";
 /**
  * Discovery's coverage trails its pin by a block from any cycle with two new blocks on (its
  * by-hash page holds only the first), more after a shortened page; a deployment further behind is
- * catching up through discovery's own pages.
+ * catching up through discovery's own pages. A chain with faster blocks sets `newPoolLagBlocks`.
  */
-const TIP_LAG_BLOCKS = 4n;
+const TIP_LAG_BLOCKS = 4;
 
 type HeldPool = { record: RegistryRecord; blockHash: Hash };
 type CoverageEnds = ReadonlyMap<string, bigint>;
@@ -28,6 +28,7 @@ type CoverageEnds = ReadonlyMap<string, bigint>;
  * the lowest of their coverage ends, so the registry and the tip meet without a gap.
  */
 export class TipPools {
+  private readonly maxLag: bigint;
   private readonly logs: LogSource;
   private readonly tracker: Pick<HeadTracker, "headers">;
   private readonly deployments: readonly DiscoveryDeployment[];
@@ -40,12 +41,13 @@ export class TipPools {
 
   constructor(options: {
     logs: LogSource;
-    config: Pick<ChainConfig, "chain">;
+    config: Pick<ChainConfig, "chain" | "newPoolLagBlocks">;
     tracker: Pick<HeadTracker, "headers">;
     log?: Pick<Console, "warn">;
   }) {
     const { logs, config, tracker, log = console } = options;
     if (logs.chain !== config.chain) throw new Error("Log source belongs to another chain");
+    this.maxLag = BigInt(config.newPoolLagBlocks ?? TIP_LAG_BLOCKS);
     this.logs = logs;
     this.tracker = tracker;
     this.deployments = discoveryDeployments(config.chain);
@@ -70,7 +72,7 @@ export class TipPools {
     this.held = this.held.filter(({ record, blockHash }) =>
       record.createdBlock! > coverageEnd(ends, record) && onChain(journal, record.createdBlock!, blockHash));
 
-    const caughtUp = this.deployments.filter(({ target }) => coverageEnd(ends, target) >= discovered.pin.number - TIP_LAG_BLOCKS);
+    const caughtUp = this.deployments.filter(({ target }) => coverageEnd(ends, target) >= discovered.pin.number - this.maxLag);
     const readFor = caughtUp.map(({ target }) => target.sourceAddress).sort().join(",");
     if (readFor !== this.readFor) {
       this.read.clear();

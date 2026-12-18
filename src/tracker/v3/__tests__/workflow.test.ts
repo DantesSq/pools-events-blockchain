@@ -197,6 +197,28 @@ describe("v3 workflow", () => {
     expect(run.workflow.stream!.has(TGT_USDC.poolId)).toBe(true);
   });
 
+  it("with a read limit fills its stream, then rechecks pools without a price in turns, only on the steps that save a checkpoint (D68)", async () => {
+    const x = setup();
+    Object.assign(x.config, { poolReadsPerStep: 1 });
+    for (const { poolId } of [WETH_TGT, TGT_USDC]) x.held.get(poolId)!.slot0 = [0n, 0];
+    const run = start(x);
+    const steps: unknown[] = [];
+    const rechecked: string[] = [];
+    for (let head = 12; head <= 24; head++) {
+      x.setAll(branch(head));
+      const reads = x.multicallCalls.length;
+      const result = await cycle(run);
+      if (result.kind === "restored" || !result.pools) throw new Error(`Expected a step that reads pools, got ${result.kind}`);
+      if (head > 15) rechecked.push(...result.pools.uninitialized);
+      steps.push([head, "filling" in result && result.filling === true, result.pools.waiting, x.multicallCalls.length > reads]);
+    }
+    expect(steps.slice(0, 4)).toEqual([[12, false, 2, true], [13, true, 1, true], [14, false, 0, true], [15, false, 0, true]]);
+    // [head, filling, waiting, whether any pool was read]
+    expect(steps.slice(4).filter((step) => (step as unknown[])[3]).map((step) => (step as unknown[])[0])).toEqual([18, 21, 24]);
+    expect(new Set(rechecked)).toEqual(new Set([WETH_TGT.poolId, TGT_USDC.poolId]));
+    expect(run.workflow.stream!.statuses().size).toBe(1);
+  });
+
   it("refuses a chain with no v3 protocol", () => {
     const x = setup();
     const tracker = new HeadTracker({ pool: x.pool, config: x.config });

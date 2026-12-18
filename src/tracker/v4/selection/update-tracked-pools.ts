@@ -2,6 +2,7 @@ import type { Address } from "viem";
 import type { V4Deployment } from "@/pools/v4/core/types";
 import type { RpcPool } from "../../providers/pool";
 import { planMembership, type MembershipUpdate } from "../../state/plan-membership";
+import { ReadBatches } from "../../state/read-batches";
 import type { RegistryPools } from "../../state/registry-pools";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
 import { readV4Snapshot, type V4Snapshot } from "../snapshot";
@@ -29,8 +30,10 @@ export async function updateTrackedV4Pools(options: {
   poller: V4Poller;
   /** the ban list's pools of this stream (D65): a tracked one is evicted like one that left the whitelist */
   banned?: ReadonlySet<string>;
+  /** the stream's own, where a step's reads are limited */
+  batches?: ReadBatches;
 }): Promise<V4PoolsUpdate> {
-  const { registry, pool, deployment, whitelist, stream, poller, banned } = options;
+  const { registry, pool, deployment, whitelist, stream, poller, banned, batches = new ReadBatches() } = options;
 
   const eligible = selectV4Eligible(registry.byTokens(whitelist.tokens.keys()), whitelist, stream.scope.stream as Address, banned);
   const repairs = planRepairs(stream.states(), eligible);
@@ -42,8 +45,10 @@ export async function updateTrackedV4Pools(options: {
   const { evicted } = stream.evict(plan.evict);
 
   // a drifted pool keeps its status: only a pool that is already resyncing is read as one
-  const drifted = repairs.drifted.filter((poolId) => statuses.get(poolId) === "synced");
-  const reads = [...plan.admit, ...plan.resync, ...drifted].map((poolId) => eligible.get(poolId)!);
+  const { admit, resync, drifted } = batches.next({
+    admit: plan.admit, resync: plan.resync, drifted: repairs.drifted.filter((poolId) => statuses.get(poolId) === "synced"),
+  });
+  const reads = [...admit, ...resync, ...drifted].map((poolId) => eligible.get(poolId)!);
 
   let snapshot: V4Snapshot = { states: new Map(), failed: [] };
 
@@ -54,8 +59,10 @@ export async function updateTrackedV4Pools(options: {
     });
   }
 
-  const admitted = plan.admit.filter((poolId) => snapshot.states.has(poolId)).length;
-  const resynced = plan.resync.filter((poolId) => snapshot.states.has(poolId)).length;
+  batches.finish(snapshot.states);
+
+  const admitted = admit.filter((poolId) => snapshot.states.has(poolId)).length;
+  const resynced = resync.filter((poolId) => snapshot.states.has(poolId)).length;
   const rebanded = drifted.filter((poolId) => snapshot.states.has(poolId)).length;
-  return { admitted, resynced, rebanded, evicted, failed: snapshot.failed, eligible: eligible.size };
+  return { admitted, resynced, rebanded, evicted, failed: snapshot.failed, eligible: eligible.size, waiting: batches.waiting };
 }

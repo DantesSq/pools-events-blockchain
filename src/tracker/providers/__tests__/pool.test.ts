@@ -126,6 +126,15 @@ describe("endpoint choice", () => {
     expect(t.urls()).toEqual(["b"]);
   });
 
+  it("asks the endpoint named `last` after the other healthy ones, but before a cooling one", async () => {
+    const t = harness([rpc("a", ["head"]), rpc("b", ["head"])], { a: [1n], b: [down(), down(), down(), 2n] });
+    const doubtingA = () => t.pool.use({ role: "head", last: "a" }, (client) => client.getBlockNumber());
+    for (let call = 0; call < 3; call++) expect(await doubtingA()).toBe(1n);
+    expect(t.urls()).toEqual(["b", "a", "b", "a", "b", "a"]);
+    expect(await doubtingA()).toBe(1n);
+    expect(t.urls().slice(6)).toEqual(["a"]);
+  });
+
   it("uses the config's preference order, filtered by role", async () => {
     const t = harness([rpc("a", ["state"]), rpc("b", ["head", "logs"]), rpc("c", ["head"])], { b: [16n], c: [17n] });
     expect(await t.head()).toBe(16n);

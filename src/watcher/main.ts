@@ -15,7 +15,7 @@ const HOLD_MS = 120_000;
 const REMIND_EVERY_MS = 30 * 60_000;
 const DAILY_HOUR_UTC = 9;
 const TELEGRAM_TIMEOUT_MS = 10_000;
-/** blocks past discovery's confirmations before a deployment counts as stopped: two minutes of ETH */
+/** blocks past discovery's confirmations before a deployment counts as stopped: two minutes of ETH; a chain with faster blocks sets `discoverySlackBlocks` */
 const DISCOVERY_SLACK_BLOCKS = 10;
 
 /**
@@ -38,7 +38,8 @@ export async function main(args: string[]): Promise<number> {
   const heads = new HeadReader(dexRedisUrl());
   const watcher = new Watcher({
     chains: configs.map((config) => new ChainWatch({
-      chain: config.chain, streams: expectedStreams(config.chain), allowedLag: config.discoveryConfirmations + DISCOVERY_SLACK_BLOCKS,
+      chain: config.chain, streams: expectedStreams(config.chain),
+      allowedLag: config.discoveryConfirmations + (config.discoverySlackBlocks ?? DISCOVERY_SLACK_BLOCKS),
       holdMs: HOLD_MS, remindEveryMs: REMIND_EVERY_MS, startedAt,
     })),
     sources: { heads, coverage: (chain) => readCoverage(`data/${chain}.db`, chain) },

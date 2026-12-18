@@ -8,7 +8,7 @@ export type LogPage = {
   from: bigint;
   to: bigint;
   logs: Log<bigint, number, false>[];
-  /** Set on a page that is one block read by its hash: exactly that block's logs, on that fork. */
+  /** Block `to`'s hash, set when the page is known to be that fork's logs: one block read by its hash, or journaled blocks a tip range read holds. */
   blockHash?: Hash;
 };
 /** `timestamp` (unix seconds) is on the head tracker's headers; one read only to check a hash leaves it out. */

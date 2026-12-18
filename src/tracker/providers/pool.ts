@@ -28,6 +28,8 @@ export interface EndpointSelector {
   role: RpcRole;
   needsArchive?: boolean;
   exclude?: readonly string[];
+  /** asked after every other healthy endpoint: one whose last answer the caller doubts, though it was no error */
+  last?: string;
   /** for callers that adapt to `measured` values, e.g. only endpoints serving logs by block hash */
   accepts?: (measured: RpcCapabilities) => boolean;
 }
@@ -206,7 +208,8 @@ export function createRpcPool(options: RpcPoolOptions): RpcPool {
     const cooling = eligible
       .filter((state) => state.coolingDownUntil > now())
       .sort((a, b) => a.coolingDownUntil - b.coolingDownUntil);
-    return [...(selector.role === "state" ? stateOrder(healthy, stateTurn++, now()) : healthy), ...cooling];
+    const ordered = selector.role === "state" ? stateOrder(healthy, stateTurn++, now()) : healthy;
+    return [...ordered.filter(({ rpc }) => rpc.url !== selector.last), ...ordered.filter(({ rpc }) => rpc.url === selector.last), ...cooling];
   }
 
   async function use<T>(

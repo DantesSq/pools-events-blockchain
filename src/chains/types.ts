@@ -29,12 +29,29 @@ export interface ChainConfig {
    */
   headPollDelayMs?: number;
 
+  /**
+   * Set on a chain whose blocks come too fast for a header and a log read each (D68): these sockets
+   * push the headers, one range read gives every reader the new blocks' logs, and `pollIntervalMs`
+   * counts from the start of a cycle, not its end. An empty list does the same without sockets,
+   * asking over HTTP for the headers nobody pushed. Unset: every block is read on its own.
+   */
+  headSockets?: readonly HeadSocketEndpoint[];
+
   reorgDepth: number;
 
   discoveryConfirmations: number;
 
   /** Further behind the pin than this, a deployment is the `discover` tool's to catch up, not the runner's. Head discovery refuses a chain without it. */
   discoveryMaxLagBlocks?: number;
+
+  /** Behind the pin by no more than this, a deployment's newest pools are read at the head. Default `TIP_LAG_BLOCKS`. */
+  newPoolLagBlocks?: number;
+
+  /** A v2 factory's pair count is read again after this many blocks. Default `PAIR_COUNT_EVERY_BLOCKS`. */
+  pairCountEveryBlocks?: number;
+
+  /** Past `discoveryConfirmations` by more than this, the watcher calls discovery stopped. Default `DISCOVERY_SLACK_BLOCKS`. */
+  discoverySlackBlocks?: number;
 
 
   getLogs: {
@@ -60,6 +77,21 @@ export interface ChainConfig {
 
   /** optional so chains that run no state workflow yet need not set it; a workflow refuses to start without it */
   checkpointIntervalBlocks?: number;
+
+  /** A longer gap makes v4 read its pools again instead of replaying their logs. Default `V4_REPLAY_LIMIT_BLOCKS`. */
+  v4ReplayLimitBlocks?: number;
+
+  /**
+   * The most pools one step of a family reads. The rest wait for the next steps, each reading at its
+   * own block, and the family is published once every pool was read or tried. Unset: all in one step.
+   */
+  poolReadsPerStep?: number;
+}
+
+/** `url` is a `wss://` one. Its host tells which operator pushed a header, as it does for `RpcEndpoint.url`. */
+export interface HeadSocketEndpoint {
+  url: string;
+  probedAt: string;
 }
 
 /**
@@ -67,7 +99,8 @@ export interface ChainConfig {
  *  - `logs`  `eth_getLogs` over a block range, including topic-only filters
  *  - `block-logs`  `eth_getLogs` for one block by its hash, what the runner reads for every new
  *    block. Apart from `logs` because the best endpoint differs (D66): the fastest at the tip may
- *    serve short ranges only, and the widest ranges may come from a slow one.
+ *    serve short ranges only, and the widest ranges may come from a slow one. On a chain with
+ *    `headSockets` also the one range read of all new blocks.
  *  - `head`  `eth_blockNumber` / `eth_getBlockByNumber`: head tracking, parent-hash checks
  */
 export type RpcRole = "state" | "logs" | "block-logs" | "head";

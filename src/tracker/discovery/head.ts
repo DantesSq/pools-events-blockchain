@@ -22,14 +22,15 @@ export const DISCOVERY_BLOCKS_BY_HASH = 2;
 /**
  * A v2 factory's `allPairsLength` is read once this many blocks have passed since it last matched the
  * registry: in between, a missed pair still shows at the next `PairCreated`, whose count skips it.
+ * A chain with faster blocks sets `pairCountEveryBlocks`.
  */
-const PAIR_COUNT_EVERY_BLOCKS = 128n;
+const PAIR_COUNT_EVERY_BLOCKS = 128;
 
 export type HeadDiscoveryOptions = {
   db: TrackerDb;
   pool: RpcPool;
   logs: LogSource;
-  config: Pick<ChainConfig, "chain" | "discoveryConfirmations" | "discoveryMaxLagBlocks" | "multicall3">;
+  config: Pick<ChainConfig, "chain" | "discoveryConfirmations" | "discoveryMaxLagBlocks" | "pairCountEveryBlocks" | "multicall3">;
   tracker?: Pick<HeadTracker, "headers">;
   log?: Pick<Console, "warn">;
 };
@@ -65,6 +66,7 @@ export class HeadDiscovery {
   private readonly tracker: Pick<HeadTracker, "headers"> | undefined;
   private readonly log: Pick<Console, "warn">;
   private readonly maxLag: bigint;
+  private readonly countEvery: bigint;
   /** per v2 factory, the block its count last matched the registry at; none until it has, so a start reads it */
   private readonly countMatched = new Map<string, bigint>();
 
@@ -82,6 +84,7 @@ export class HeadDiscovery {
     this.tracker = tracker;
     this.log = log;
     this.maxLag = BigInt(maxLag);
+    this.countEvery = BigInt(config.pairCountEveryBlocks ?? PAIR_COUNT_EVERY_BLOCKS);
   }
 
   async run(): Promise<HeadDiscoveryResult> {
@@ -126,7 +129,7 @@ export class HeadDiscovery {
     }
 
     const v2 = group.members.filter(({ target, deployBlock }) => target.family === "v2" && deployBlock <= page.to &&
-      pairCountOwed(this.countMatched.get(target.sourceAddress), page.to));
+      pairCountOwed(this.countMatched.get(target.sourceAddress), page.to, this.countEvery));
     const read = await readFactoryCounts(this.pool, this.config, v2.map(({ target }) => target.sourceAddress), page.to);
     const counts = new Map(v2.map((deployment, index) => [deployment, read[index]!]));
     await checkPin(this.pool, pin, this.tracker?.headers(), "Discovery pin");
@@ -194,8 +197,8 @@ function outcome(deployment: DiscoveryDeployment, status: HeadDiscoveryOutcome["
   return { family, protocol, sourceAddress, status, coveredTo, inserted: 0, rejected: 0, flagged: 0 };
 }
 
-function pairCountOwed(matched: bigint | undefined, blockNumber: bigint): boolean {
-  return matched === undefined || blockNumber - matched >= PAIR_COUNT_EVERY_BLOCKS;
+function pairCountOwed(matched: bigint | undefined, blockNumber: bigint, every: bigint): boolean {
+  return matched === undefined || blockNumber - matched >= every;
 }
 
 /**

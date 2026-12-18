@@ -19,16 +19,19 @@ export type CycleOutcome = "moved" | "still" | "failed";
  * How long the runner waits before its next head poll. With `headPollDelayMs` the poll is due when
  * the block after `head` should be out: its slot starts `blockTimeMs` after `head`'s timestamp,
  * and the delay lets it reach the endpoints. Without it, or without a timestamp, every
- * `pollIntervalMs`. A failed cycle waits `pollIntervalMs` either way, so an outage is not asked
- * every second.
+ * `pollIntervalMs`. With `headSockets` cycles start `pollIntervalMs` apart, however long one took:
+ * counted from its end, each would add its own length to the age of the next blocks. A failed cycle
+ * waits `pollIntervalMs` either way, so an outage is not asked every second.
  */
 export function nextPollDelayMs(
-  config: Pick<ChainConfig, "blockTimeMs" | "pollIntervalMs" | "headPollDelayMs">,
+  config: Pick<ChainConfig, "blockTimeMs" | "pollIntervalMs" | "headPollDelayMs" | "headSockets">,
   head: BlockHeader | undefined,
   outcome: CycleOutcome,
   now: number,
+  startedAt = now,
 ): number {
   const { blockTimeMs, pollIntervalMs, headPollDelayMs } = config;
+  if (config.headSockets && outcome !== "failed") return Math.max(startedAt + pollIntervalMs - now, 0);
   if (headPollDelayMs === undefined || head?.timestamp === undefined || outcome === "failed") return pollIntervalMs;
   if (!Number.isSafeInteger(headPollDelayMs) || headPollDelayMs < 0) throw new Error("Invalid head poll delay");
   const due = Number(head.timestamp) * 1000 + blockTimeMs + headPollDelayMs;
