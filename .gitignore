@@ -2,6 +2,7 @@ node_modules/
 .env
 .env.*
 !.env.example
+.es.env
 
 # one SQLite file per chain, plus WAL/SHM siblings
 data/

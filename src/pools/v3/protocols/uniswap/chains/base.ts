@@ -32,8 +32,7 @@ export const UNISWAP_V3_BASE: V3Deployment = {
   deployBlock: 1_371_680n,
   // 200, 300 and 400 exist on BASE only; the table replaces the protocol's, so all seven are listed
   poolKeyTable: { 100: 1, 200: 4, 300: 6, 400: 8, 500: 10, 3000: 60, 10000: 200 },
-  // Messari's index of this factory, supplied by the operator 2026-12-18 and checked that day: at
-  // the head with no indexing errors, 10 of 10 sampled pools equal CREATE2, and it holds exactly
-  // the 496 pools created in blocks 30,000,000..30,001,999. Gateway key: GRAPH_API_KEY.
-  subgraph: { id: "FUbEPQw1oMghy39fwWBFY5fE6MXPXZQtjncQy2cXdrNS", schemaFlavour: "messari-v3" },
+  // No subgraph on purpose. Messari's index of this factory (FUbEPQw1…drNS) holds the right pools
+  // but takes 10 to 18 s for a 1,000-row page with tokens and often times out (2026-12-18, D74),
+  // so the history is read from logs: `discover --source=hypersync`.
 };

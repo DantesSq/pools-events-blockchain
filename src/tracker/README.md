@@ -182,9 +182,8 @@ bun --no-env-file src/tools/discover.ts ETH v3 pancakeswap --max-requests=5000 -
 bun --no-env-file src/tools/discover.ts ETH v2 uniswap --source=logs --max-requests=300 --max-seconds=600
 ```
 
-`discover` catches up one deployment the runner reports as `waiting`. ETH's v3 has no subgraph, so
-it reads `PoolCreated` logs; a deployment that declares one (Uniswap v2 and v3 on Base, D74) needs
-`--source=logs` for a log catch-up.
+`discover` catches up one deployment the runner reports as `waiting`. v3 has no subgraph, so it
+reads `PoolCreated` logs; a deployment that declares one needs `--source=logs` for a log catch-up.
 `--max-range=<blocks>` replaces the chain's `getLogs.maxRange` for this run's log pages: Base's is
 500, sized for every family's events at once, while one factory's creation events come 10,000
 blocks at a time. An endpoint's measured range for an address filter still caps each page.

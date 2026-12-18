@@ -1,8 +1,6 @@
 import type { Address } from "viem";
 import type { NormalizedChain } from "@/types/chains";
 import { resolveV2Venue } from "@/pools/v2/protocols/registry";
-import { venuePoolKeys, venueTickSpacingFor } from "@/pools/v3/protocols/protocol";
-import { v3VenueBySourceId } from "@/pools/v3/protocols/registry";
 import { classifyHooks, hookFlags, isDynamicFee } from "@/pools/v4/core/hooks";
 import { deriveV4PoolId } from "@/pools/v4/core/pool-id";
 import type { RegistryRecord } from "./types";
@@ -174,62 +172,8 @@ const V4_FEE_FIELD: SubgraphFlavour = {
   },
 };
 
-/**
- * Messari's DEX AMM schema over a Uniswap v3 factory — introspected 2026-12-18 on BASE's
- * FUbEPQw1…drNS (schema 4.0.1): `LiquidityPool.id` is `Bytes` yet takes the page query's `ID`
- * cursor, and `createdBlockNumber` is a `BigInt`.
- *
- * The schema states a pool's fee as percentages split by who earns them, not as the tier. So the
- * tier is not read from the row at all: it is the one pool key of the registered deployment whose
- * CREATE2 address is the row's id. That is also the check a `PoolCreated` log gets
- * (`decodeV3Creation`), and a row that fits no key is another factory's pool or has wrong tokens.
- */
-const MESSARI_V3: SubgraphFlavour = {
-  family: "v3",
-  typeName: "LiquidityPool",
-  collection: "liquidityPools",
-  requiredFields: ["id", "inputTokens", "createdBlockNumber"],
-  selection: "id inputTokens { id } createdBlockNumber",
-  createdBlockField: "createdBlockNumber",
-  createdBlockType: "BigInt",
-
-  toRecord(row, target) {
-    const r = row as { id?: unknown; inputTokens?: unknown; createdBlockNumber?: unknown };
-    if (!isAddress(r.id) || !isBlock(r.createdBlockNumber)) return null;
-    if (!Array.isArray(r.inputTokens) || r.inputTokens.length !== 2) return null;
-    const [token0, token1] = r.inputTokens.map((token: { id?: unknown } | null) => token?.id);
-    // the factory sorts before deploying; a row that disagrees is not describing a real pool
-    if (!isAddress(token0) || !isAddress(token1) || !(token0 < token1)) return null;
-
-    const venue = v3VenueBySourceId(target.chain, target.sourceAddress);
-    if (!venue) throw new Error("Subgraph rows need the registered v3 factory");
-    const poolKey = venuePoolKeys(venue).find((key) =>
-      venue.protocol.poolAddress(venue.deployment, token0, token1, key).toLowerCase() === r.id);
-    if (poolKey === undefined) return null;
-
-    return {
-      chain: target.chain,
-      family: "v3",
-      protocol: target.protocol,
-      sourceAddress: target.sourceAddress,
-      poolId: r.id,
-      token0,
-      token1,
-      fee: venue.protocol.feeIsDynamic ? null : poolKey,
-      tickSpacing: venueTickSpacingFor(venue, poolKey),
-      hooks: null,
-      hookFlags: null,
-      isDynamicFee: null,
-      hookClass: null,
-      createdBlock: BigInt(r.createdBlockNumber),
-      source: "subgraph",
-    };
-  },
-};
-
 const FLAVOURS: Record<string, SubgraphFlavour> = {
   "uniswap-v2": UNISWAP_V2,
-  "messari-v3": MESSARI_V3,
   "v4-fee-field": V4_FEE_FIELD,
 };
 
