@@ -4,10 +4,11 @@ import type { ChainConfig } from "./types";
 /**
  * ARBITRUM (One). About 0.3 s blocks, 288,000 a day.
  *
- * FOR IMPORTS ONLY (D79): this file exists so `discover` can load the pool history. It sets no
- * `discoveryMaxLagBlocks` and no `checkpointIntervalBlocks`, so head discovery and every state
- * workflow refuse to start on it, and no tracker runs here until a 24-hour endpoint soak has
- * decided the live settings: head sockets, the read pace, the tip's range and the two limits above.
+ * Read as D68 describes, like BASE: `headSockets` push the headers, and every `pollIntervalMs` one
+ * range read from the first `block-logs` endpoint gives every reader the new blocks' logs. NEVER A
+ * READ A BLOCK: that is 3.3 requests a second. NOT RUN LIVE YET (D83): the live settings below are
+ * the user's go of 2026-12-20, wall-clock values taken from BASE, to be proven by a short run and
+ * then a soak. Started as an import-only file (D79).
  *
  * `measured` blocks are PROBE OUTPUT (`bun --no-env-file src/tools/rpc-probe.ts ARBITRUM --per-minute=40`,
  * 2026-12-20 at head 535,112,618, nodies at 535,121,926, sentio at 535,132,158, from a laptop) — re-run it, do not hand-edit. Its address ladder
@@ -124,23 +125,42 @@ export const ARBITRUM: ChainConfig = {
     },
   ],
 
+  // In the VPS's 10-minute run of 2026-12-20 blockreq pushed 1,243 of 1,983 heads first and drpc
+  // 922. In a minute from a laptop through `HeadSocket` the same day neither socket was lost: they
+  // pushed 198 and 200 of 200 heads. NOT USED: publicnode's socket, which stalled for 29 s in the
+  // VPS's run.
+  headSockets: [
+    { url: "wss://arbitrum-one-rpc.blockreq.com/v1/rpc/public", probedAt: "2026-12-20" },
+    { url: "wss://arbitrum.drpc.org", probedAt: "2026-12-20" },
+  ],
+
   // From a 10-minute run on the VPS on 2026-12-20: 1,983 heads over a socket.
   blockTimeMs: 300,
-  // PLACEHOLDER, and never one read a block: that pace is 3.3 requests a second, which no free
-  // endpoint here carries for a month. One range read every 2 seconds until the soak decides.
+  // The user's rule: never one read a block, which no free endpoint here carries for a month. One
+  // range read every 2 s, some 7 blocks each.
   pollIntervalMs: 2_000,
 
-  // PLACEHOLDERS, NOT MEASURED: 6.4 minutes and 3.2 minutes, as on POLYGON. An import pins a block
-  // hours old, which neither value touches.
-  reorgDepth: 1_280,
-  discoveryConfirmations: 640,
+  // A DECISION, NOT A MEASUREMENT: 90 s and 45 s, by BASE's reasoning for one sequencer. No
+  // reorg has been measured here. Not a size limit: 1,310 blocks of every family's events were
+  // 775 logs and 0.67 MB in one read (2026-12-20).
+  reorgDepth: 300,
+  discoveryConfirmations: 150,
+  // About 8 hours
+  discoveryMaxLagBlocks: 100_000,
+  // The four limits ETH leaves at their defaults, which count its 12 s blocks: about 10 s,
+  // 5 minutes, 30 s and 30 minutes here, as on BASE.
+  newPoolLagBlocks: 35,
+  pairCountEveryBlocks: 1_000,
+  discoverySlackBlocks: 100,
+  v4ReplayLimitBlocks: 6_000,
 
   getLogs: {
-    initialRange: 100,
+    initialRange: 2_000,
     minUsefulRange: 1,
-    // PLACEHOLDER for the runner's widest filter, which nothing has measured on this chain. An
-    // import reads one factory's creation events and lifts it with `--max-range`.
-    maxRange: 100,
+    // 1,310 blocks of every family's events were 775 and 978 logs, 0.67 and 0.87 MB, in one read
+    // on a Sunday evening (2026-12-20), so 2,000 leaves room under viem's 10 MB answer limit on a
+    // busy day. An import reads one factory's creation events and lifts it with `--max-range`.
+    maxRange: 2_000,
     tipByBlockHash: true,
   },
 
@@ -159,6 +179,9 @@ export const ARBITRUM: ChainConfig = {
   // ~1 day of blocks
   stateRetentionBlocks: 288_000,
 
-  // 5 minutes, as on the other chains. A placeholder like the rest of the live settings.
+  // 5 minutes: a restart within it replays logs instead of reading every pool again.
   stateGapThresholdBlocks: 1_000,
+
+  // One minute, well inside the gap threshold.
+  checkpointIntervalBlocks: 200,
 };

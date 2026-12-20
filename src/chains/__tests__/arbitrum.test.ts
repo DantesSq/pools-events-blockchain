@@ -9,6 +9,10 @@ import { resolveV4Venue } from "@/pools/v4/protocols/registry";
 import { createManualSource, manualTokenFile } from "@/sources/manual";
 import { HeadDiscovery } from "@/tracker/discovery/head";
 import { discoveryDeployments } from "@/tracker/discovery/targets";
+import { TipAnswers } from "@/tracker/logs/tip-answers";
+import { TipRead } from "@/tracker/logs/tip-read";
+import type { EndpointClient } from "@/tracker/providers/endpoint-client";
+import { createRpcPool } from "@/tracker/providers/pool";
 import { tipEvents } from "@/tracker/runner/tip-events";
 import { CHAINS } from "..";
 import { ARBITRUM } from "../arbitrum";
@@ -26,18 +30,11 @@ describe("ARBITRUM's contracts", () => {
     ]);
   });
 
-  it("have a chain file for imports only: head discovery and the state workflows refuse a chain without these two limits", () => {
-    expect(CHAINS.ARBITRUM).toBe(ARBITRUM);
-    expect(ARBITRUM.discoveryMaxLagBlocks).toBeUndefined();
-    expect(ARBITRUM.checkpointIntervalBlocks).toBeUndefined();
-    expect(ARBITRUM.headSockets).toBeUndefined();
-    const logs = { chain: "ARBITRUM" as const, page: async () => { throw new Error("no log read is expected"); } };
-    expect(() => new HeadDiscovery({ db: undefined as never, pool: undefined as never, logs, config: ARBITRUM })).toThrow("ARBITRUM sets no valid discoveryMaxLagBlocks");
-  });
-
   it("never asks blockmachine, whose pace is shared with ETH and Base, and never reads once a block", () => {
     expect(ARBITRUM.rpcs.some((rpc) => rpc.url.includes("blockmachine"))).toBe(false);
     expect(ARBITRUM.pollIntervalMs).toBeGreaterThanOrEqual(2_000);
+    // without sockets the runner reads every block by its hash
+    expect(ARBITRUM.headSockets!.length).toBeGreaterThanOrEqual(2);
   });
 
   it("has two operators for what one alone held: a reorg window in one read, and state from Nitro's first block", () => {
@@ -48,6 +45,14 @@ describe("ARBITRUM's contracts", () => {
     expect(wide.map(({ url }) => new URL(url).host)).toEqual(["arb1.arbitrum.io", "public-arb-mainnet.fastnode.io"]);
     const oldState = rpcs.filter(({ roles, measured }) => roles.includes("state") && measured.archive);
     expect(oldState.map(({ url }) => new URL(url).host)).toEqual(["arbitrum-one-public.nodies.app", "arbitrum-one.rpc.sentio.xyz"]);
+  });
+
+  it("give the tip read what it refuses to start without, and catch-up pages every `logs` endpoint serves", () => {
+    const pool = createRpcPool({ config: ARBITRUM, log: { warn: () => {} }, createClient: () => ({}) as unknown as EndpointClient });
+    const feed = { header: () => undefined, newest: () => undefined };
+    expect(() => new TipRead({ pool, config: ARBITRUM, feed, answers: new TipAnswers(), events: tipEvents("ARBITRUM") })).not.toThrow();
+    const logs = ARBITRUM.rpcs.filter(({ roles }) => roles.includes("logs"));
+    expect(logs.filter(({ measured }) => measured.maxLogsRangeByDenseTopic < ARBITRUM.getLogs.maxRange)).toEqual([]);
   });
 
   it("derive the WETH/USDC pair each v2 factory's getPair returned at block 535,046,335", () => {
@@ -101,6 +106,33 @@ describe("ARBITRUM's contracts", () => {
   it("ask the tip for ETH's events and no other: no protocol here brings a topic of its own", () => {
     const selectors = (chain: "ARBITRUM" | "ETH") => new Set(tipEvents(chain).map((event) => toEventSelector(event)));
     expect(selectors("ARBITRUM")).toEqual(selectors("ETH"));
+  });
+});
+
+describe("ARBITRUM's block settings", () => {
+  it("count 0.3 s blocks: a 90 s reorg window, a day of retention, a checkpoint a minute", () => {
+    expect(CHAINS.ARBITRUM).toBe(ARBITRUM);
+    expect(ARBITRUM.reorgDepth * ARBITRUM.blockTimeMs).toBe(90_000);
+    expect(ARBITRUM.stateRetentionBlocks * ARBITRUM.blockTimeMs).toBe(86_400_000);
+    expect(ARBITRUM.stateGapThresholdBlocks * ARBITRUM.blockTimeMs).toBe(300_000);
+    expect(ARBITRUM.checkpointIntervalBlocks! * ARBITRUM.blockTimeMs).toBe(60_000);
+    expect(ARBITRUM.checkpointIntervalBlocks!).toBeLessThan(ARBITRUM.stateGapThresholdBlocks);
+    expect(ARBITRUM.discoveryConfirmations).toBeLessThan(ARBITRUM.reorgDepth);
+    expect(ARBITRUM.discoveryMaxLagBlocks).toBe(100_000);
+  });
+
+  it("give the four limits ETH counts in 12 s blocks the wall-clock time they have on BASE", () => {
+    expect(ARBITRUM.newPoolLagBlocks! * ARBITRUM.blockTimeMs).toBe(10_500);
+    expect(ARBITRUM.pairCountEveryBlocks! * ARBITRUM.blockTimeMs).toBe(300_000);
+    expect(ARBITRUM.discoverySlackBlocks! * ARBITRUM.blockTimeMs).toBe(30_000);
+    expect(ARBITRUM.v4ReplayLimitBlocks! * ARBITRUM.blockTimeMs).toBe(1_800_000);
+    expect(ARBITRUM.stateGapThresholdBlocks).toBeLessThan(ARBITRUM.v4ReplayLimitBlocks!);
+  });
+
+  it("take heads from two operators' sockets, not publicnode's that stalled, so head discovery starts", () => {
+    expect(ARBITRUM.headSockets!.map(({ url }) => new URL(url).host)).toEqual(["arbitrum-one-rpc.blockreq.com", "arbitrum.drpc.org"]);
+    const logs = { chain: "ARBITRUM" as const, page: async () => { throw new Error("no log read is expected"); } };
+    expect(() => new HeadDiscovery({ db: undefined as never, pool: undefined as never, logs, config: ARBITRUM })).not.toThrow();
   });
 });
 

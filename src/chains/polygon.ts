@@ -4,10 +4,10 @@ import type { ChainConfig } from "./types";
 /**
  * POLYGON (PoS). About 1.5 s blocks.
  *
- * FOR IMPORTS ONLY (D78): this file exists so `discover` can load the pool history. It sets no
- * `discoveryMaxLagBlocks` and no `checkpointIntervalBlocks`, so head discovery and every state
- * workflow refuse to start on it, and no tracker runs here until a 24-hour endpoint soak has
- * decided the live settings: head sockets, the poll pace, the tip's range and the two limits above.
+ * Read as D68 describes, like BASE: `headSockets` push the headers, and every `pollIntervalMs` one
+ * range read from the first `block-logs` endpoint gives every reader the new blocks' logs. NOT RUN
+ * LIVE YET (D83): the live settings below are the user's go of 2026-12-20, wall-clock values taken
+ * from BASE, to be proven by a short run and then a soak. Started as an import-only file (D78).
  *
  * `measured` blocks are PROBE OUTPUT (`bun --no-env-file src/tools/rpc-probe.ts POLYGON --per-minute=40`,
  * 2026-12-20 at head 99,377,944, from a laptop) — re-run it, do not hand-edit. Its address ladder
@@ -80,22 +80,39 @@ export const POLYGON: ChainConfig = {
     },
   ],
 
+  // In the VPS's 10-minute run of 2026-12-20 publicnode pushed every one of 392 heads first, with
+  // blockreq 0.1 s and drpc 0.14 s behind at the median. In a minute from a laptop through
+  // `HeadSocket` the same day no socket was lost: they pushed 41, 40 and 40 of 41 heads.
+  headSockets: [
+    { url: "wss://polygon-bor-rpc.publicnode.com", probedAt: "2026-12-20" },
+    { url: "wss://polygon-bor-rpc.blockreq.com/v1/rpc/public", probedAt: "2026-12-20" },
+    { url: "wss://polygon.drpc.org", probedAt: "2026-12-20" },
+  ],
+
   // From two 10-minute runs on the VPS on 2026-12-20: 392 heads over a socket, 399 block reads.
   blockTimeMs: 1_500,
-  // PLACEHOLDER: one read a block. The soak decides.
-  pollIntervalMs: 1_500,
+  // One range read every 2 s, as on BASE and ARBITRUM: 43,200 a day, a block or two each.
+  pollIntervalMs: 2_000,
 
-  // PLACEHOLDERS, NOT MEASURED: 6.4 minutes and 3.2 minutes. Polygon's reorg depth has not been
-  // measured here; an import pins a block hours old, which neither value touches.
+  // A DECISION, NOT A MEASUREMENT: 6.4 minutes and 3.2 minutes. No reorg has been measured here.
   reorgDepth: 256,
   discoveryConfirmations: 128,
+  // About 8 hours
+  discoveryMaxLagBlocks: 20_000,
+  // The four limits ETH leaves at their defaults, which count its 12 s blocks: about 10 s,
+  // 5 minutes, 30 s and 30 minutes here, as on BASE.
+  newPoolLagBlocks: 7,
+  pairCountEveryBlocks: 200,
+  discoverySlackBlocks: 20,
+  v4ReplayLimitBlocks: 1_200,
 
   getLogs: {
-    initialRange: 100,
+    initialRange: 500,
     minUsefulRange: 1,
-    // PLACEHOLDER for the runner's widest filter, which nothing has measured on this chain. An
-    // import reads one factory's creation events and lifts it with `--max-range`.
-    maxRange: 100,
+    // 264 blocks of every family's events were 875 and 684 logs, 0.70 and 0.54 MB, in one read on
+    // a Sunday evening (2026-12-20), so 500 leaves room under viem's 10 MB answer limit on a busy
+    // day. An import reads one factory's creation events and lifts it with `--max-range`.
+    maxRange: 500,
     tipByBlockHash: true,
   },
 
@@ -110,6 +127,10 @@ export const POLYGON: ChainConfig = {
   // ~1 day of blocks
   stateRetentionBlocks: 57_600,
 
-  // 5 minutes, as on the other chains. A placeholder like the rest of the live settings.
+  // 5 minutes: a restart within it replays logs instead of reading every pool again.
   stateGapThresholdBlocks: 200,
+
+  // One minute, well inside the gap threshold. The three kept span 120 blocks, less than
+  // `reorgDepth`: a restart after a deeper reorg finds none canonical and reads every pool again.
+  checkpointIntervalBlocks: 40,
 };

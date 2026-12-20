@@ -7,13 +7,15 @@ import type { EndpointClient } from "@/tracker/providers/endpoint-client";
 import { createRpcPool } from "@/tracker/providers/pool";
 import { RpcError } from "@/tracker/providers/errors";
 import { UNIV2_SYNC_EVENT } from "@/pools/v2/protocols/univ2-abi";
+import { ARBITRUM } from "../arbitrum";
 import { BASE } from "../base";
 import { BSC } from "../bsc";
 import { ETHEREUM } from "../ethereum";
+import { POLYGON } from "../polygon";
 import { ROBINHOOD } from "../robinhood";
 import type { ChainConfig, RpcRole } from "../types";
 
-const CHAINS = [ETHEREUM, BSC, BASE, ROBINHOOD];
+const CHAINS = [ETHEREUM, BSC, BASE, ROBINHOOD, POLYGON, ARBITRUM];
 const hosts = (config: ChainConfig, role: RpcRole) => config.rpcs.filter(({ roles }) => roles.includes(role)).map(({ url }) => new URL(url).host);
 
 describe("endpoint roles", () => {

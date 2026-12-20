@@ -13,7 +13,7 @@ export const CHAINS: Partial<Record<NormalizedChain, ChainConfig>> = {
   BASE,
   BSC,
   ROBINHOOD,
-  // for imports only: no tracker starts on these yet (see the files)
+  // live settings since 2026-12-20, not yet run (D83)
   POLYGON,
   ARBITRUM,
 };

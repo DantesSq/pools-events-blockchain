@@ -11,6 +11,10 @@ import { resolveV4Venue } from "@/pools/v4/protocols/registry";
 import { createManualSource, manualTokenFile } from "@/sources/manual";
 import { HeadDiscovery } from "@/tracker/discovery/head";
 import { discoveryDeployments } from "@/tracker/discovery/targets";
+import { TipAnswers } from "@/tracker/logs/tip-answers";
+import { TipRead } from "@/tracker/logs/tip-read";
+import type { EndpointClient } from "@/tracker/providers/endpoint-client";
+import { createRpcPool } from "@/tracker/providers/pool";
 import { tipEvents } from "@/tracker/runner/tip-events";
 import { CHAINS } from "..";
 import { POLYGON } from "../polygon";
@@ -29,15 +33,6 @@ describe("POLYGON's contracts", () => {
     ]);
   });
 
-  it("have a chain file for imports only: head discovery and the state workflows refuse a chain without these two limits", () => {
-    expect(CHAINS.POLYGON).toBe(POLYGON);
-    expect(POLYGON.discoveryMaxLagBlocks).toBeUndefined();
-    expect(POLYGON.checkpointIntervalBlocks).toBeUndefined();
-    expect(POLYGON.headSockets).toBeUndefined();
-    const logs = { chain: "POLYGON" as const, page: async () => { throw new Error("no log read is expected"); } };
-    expect(() => new HeadDiscovery({ db: undefined as never, pool: undefined as never, logs, config: POLYGON })).toThrow("POLYGON sets no valid discoveryMaxLagBlocks");
-  });
-
   it("never asks blockmachine, whose pace is shared with ETH and Base", () => {
     expect(POLYGON.rpcs.some((rpc) => rpc.url.includes("blockmachine"))).toBe(false);
   });
@@ -48,6 +43,14 @@ describe("POLYGON's contracts", () => {
     const window = reorgDepth + 2 + Math.ceil(5_000 / blockTimeMs) + Math.ceil(2_000 / blockTimeMs);
     const wide = rpcs.filter(({ roles, measured }) => roles.includes("block-logs") && measured.maxLogsRangeByDenseTopic >= window);
     expect(wide.map(({ url }) => new URL(url).host)).toEqual(["rpc-mainnet.matic.quiknode.pro", "poly.api.pocket.network"]);
+  });
+
+  it("give the tip read what it refuses to start without, and catch-up pages every `logs` endpoint serves", () => {
+    const pool = createRpcPool({ config: POLYGON, log: { warn: () => {} }, createClient: () => ({}) as unknown as EndpointClient });
+    const feed = { header: () => undefined, newest: () => undefined };
+    expect(() => new TipRead({ pool, config: POLYGON, feed, answers: new TipAnswers(), events: tipEvents("POLYGON") })).not.toThrow();
+    const logs = POLYGON.rpcs.filter(({ roles }) => roles.includes("logs"));
+    expect(logs.filter(({ measured }) => measured.maxLogsRangeByDenseTopic < POLYGON.getLogs.maxRange)).toEqual([]);
   });
 
   it("derive the WPOL/USDC.e pair each v2 factory's getPair returned at block 99,372,694", () => {
@@ -98,6 +101,34 @@ describe("POLYGON's contracts", () => {
     const expected = selectors("ETH");
     expect(expected.delete(toEventSelector(PANCAKE_V3_SWAP_EVENT))).toBe(true);
     expect(selectors("POLYGON")).toEqual(expected);
+  });
+});
+
+describe("POLYGON's block settings", () => {
+  it("count 1.5 s blocks: a 6.4-minute reorg window, a day of retention, a checkpoint a minute", () => {
+    expect(CHAINS.POLYGON).toBe(POLYGON);
+    expect(POLYGON.reorgDepth * POLYGON.blockTimeMs).toBe(384_000);
+    expect(POLYGON.stateRetentionBlocks * POLYGON.blockTimeMs).toBe(86_400_000);
+    expect(POLYGON.stateGapThresholdBlocks * POLYGON.blockTimeMs).toBe(300_000);
+    expect(POLYGON.checkpointIntervalBlocks! * POLYGON.blockTimeMs).toBe(60_000);
+    expect(POLYGON.checkpointIntervalBlocks!).toBeLessThan(POLYGON.stateGapThresholdBlocks);
+    expect(POLYGON.discoveryConfirmations).toBeLessThan(POLYGON.reorgDepth);
+    expect(POLYGON.discoveryMaxLagBlocks).toBe(20_000);
+  });
+
+  it("give the four limits ETH counts in 12 s blocks the wall-clock time they have on BASE", () => {
+    expect(POLYGON.newPoolLagBlocks! * POLYGON.blockTimeMs).toBe(10_500);
+    expect(POLYGON.pairCountEveryBlocks! * POLYGON.blockTimeMs).toBe(300_000);
+    expect(POLYGON.discoverySlackBlocks! * POLYGON.blockTimeMs).toBe(30_000);
+    expect(POLYGON.v4ReplayLimitBlocks! * POLYGON.blockTimeMs).toBe(1_800_000);
+    expect(POLYGON.stateGapThresholdBlocks).toBeLessThan(POLYGON.v4ReplayLimitBlocks!);
+  });
+
+  it("take heads from three operators' sockets and read logs once every 2 s, so head discovery starts", () => {
+    expect(POLYGON.headSockets!.map(({ url }) => new URL(url).host)).toEqual(["polygon-bor-rpc.publicnode.com", "polygon-bor-rpc.blockreq.com", "polygon.drpc.org"]);
+    expect(POLYGON.pollIntervalMs).toBe(2_000);
+    const logs = { chain: "POLYGON" as const, page: async () => { throw new Error("no log read is expected"); } };
+    expect(() => new HeadDiscovery({ db: undefined as never, pool: undefined as never, logs, config: POLYGON })).not.toThrow();
   });
 });
 
