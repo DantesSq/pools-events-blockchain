@@ -33,6 +33,12 @@ describe("POLYGON's contracts", () => {
     ]);
   });
 
+  it("pages state reads on drpc by the 2,000 calls the VPS saw it serve, not the probe's 8,000", () => {
+    const drpc = POLYGON.rpcs.find(({ url }) => new URL(url).host === "polygon.drpc.org")!;
+    expect(drpc.roles).toContain("state");
+    expect(drpc.measured.maxMulticallCalls).toBe(2_000);
+  });
+
   it("never asks blockmachine, whose pace is shared with ETH and Base", () => {
     expect(POLYGON.rpcs.some((rpc) => rpc.url.includes("blockmachine"))).toBe(false);
   });

@@ -54,7 +54,10 @@ export const POLYGON: ChainConfig = {
         maxLogsRangeByAddress: 100,
         maxLogsRangeBySparseTopic: 100,
         maxLogsRangeByDenseTopic: 100,
-        maxMulticallCalls: 8000,
+        // HAND-SET, NOT PROBE OUTPUT (D83): the probe said 8,000, but it counts a refused call as
+        // served. On the VPS (2026-12-20) 2,000 `getReserves` of the registry's pairs answered in
+        // 0.9 s, while 4,000 and 7,508 were refused whole with "out of gas".
+        maxMulticallCalls: 2000,
       },
     },
     {
