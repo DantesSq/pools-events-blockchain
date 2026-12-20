@@ -201,6 +201,29 @@ sampled window disagrees.
 bun --env-file=.es.env src/tools/discover.ts BASE v3 uniswap --source=hypersync --max-range=10000 --max-requests=8000 --max-seconds=14400
 ```
 
+`--scan-file=<path>` loads a deployment's pools from a scan another tool already made (D77): a
+SQLite file with `pools`, `coverage` and `segments` tables, opened read-only. It is a source of its
+own, so it takes no `--source` and no `--rescan`. Rows are found by factory and family, whatever
+the scan calls the protocol, and each passes the checks a creation log does (CREATE2 for v2 and v3,
+the tier's tick spacing, the pool id of the key for v4); a rejected row stops the run. The run pins
+the block the scan reached, never the head, and refuses a file whose segments were not all read.
+Like HyperSync's, its pages earn no log coverage, a v2 import is held to the factory's count at the
+pin (which needs an endpoint with state that old), and six sampled windows are compared with logs
+read over RPC. A `--source=logs` run afterwards reads only the blocks since the scan.
+
+```sh
+bun --no-env-file src/tools/discover.ts POLYGON v4 uniswap --scan-file=POLYGON.db --max-range=10000 --max-requests=90 --max-seconds=600
+```
+
+On a chain that sets `stateHistoryFromBlock` (ARBITRUM, D80), a v2 factory older than that block has
+its windows start one block after it, and the run prints the blocks no window covers: those pairs
+rest on the count at the pin alone.
+
+Polygon's six imports of 2026-12-20 took 34 requests for a v3 or v4 run and 46 for a v2 run (D78).
+`--migrate` creates the registry on a chain's first run. Those runs gave the file as
+`'--scan-file=file:/abs/path/POLYGON.db?immutable=1'`, quoted for the shell: the bare path above was
+refused on that laptop ("unable to open database file", cause not found) and is untried elsewhere.
+
 `--cex-targets` adds, as targets, every token an exchange of the CEX project lists with a contract
 on this chain, whatever its deposits' state (D45). They are read from that project's Redis on the
 same machine (`cex:v2:chain:*`, `CEX_REDIS_URL`, by default `redis://127.0.0.1:6379`), before the

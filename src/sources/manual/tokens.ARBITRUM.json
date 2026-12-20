@@ -1,0 +1,15 @@
+{
+  "allow": [
+    { "address": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1", "role": "hub", "symbol": "WETH" },
+    { "address": "0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9", "role": "hub", "symbol": "USD₮0", "stablecoin": true },
+    { "address": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", "role": "hub", "symbol": "USDC", "stablecoin": true },
+    { "address": "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8", "role": "hub", "symbol": "USDC", "stablecoin": true },
+    { "address": "0x912ce59144191c1204e64559fe8253a0e49e6548", "role": "hub", "symbol": "ARB" },
+    { "address": "0xda10009cbd5d07dd0cecc66161fc93d7c9000da1", "role": "hub", "symbol": "DAI", "stablecoin": true }
+  ],
+  "deny": [
+    "0xad88b13ad32c099c75fa18b8f0700cde8bcd3aad",
+    "0x4a765ed3f58df05ed13a06adbef1408f5f1ca888",
+    "0x8660937b811cd410789c4ef62e6a34637265ab8b"
+  ]
+}

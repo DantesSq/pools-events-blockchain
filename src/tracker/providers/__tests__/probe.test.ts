@@ -30,6 +30,8 @@ interface LogsCall {
 function fakeClient(behaviour: {
   chainId?: number;
   archive?: boolean;
+  /** the first block this node answers old state at; replaces `archive` */
+  stateFrom?: bigint;
   recentState?: boolean;
   maxByAddress?: number;
   maxBySparseTopic?: number;
@@ -52,7 +54,9 @@ function fakeClient(behaviour: {
     getBlockNumber: async () => (reach(), HEAD),
     getBalance: async ({ blockNumber }: { blockNumber: bigint }) => {
       reach();
-      const ok = blockNumber === 1n ? behaviour.archive ?? true : behaviour.recentState ?? true;
+      const recent = blockNumber === HEAD - 1_000n;
+      const old = behaviour.stateFrom === undefined ? behaviour.archive ?? true : blockNumber >= behaviour.stateFrom;
+      const ok = recent ? behaviour.recentState ?? true : old;
       if (!ok) throw new Error("missing trie node");
       return 0n;
     },
@@ -202,6 +206,16 @@ describe("probeEndpoint", () => {
 
     const headOnly = await probe({ archive: false, recentState: false });
     expect([headOnly.archive, headOnly.recentState]).toEqual([false, false]);
+  });
+
+  it("tests old state at the chain's first block with state, where block 1 is one no node serves", async () => {
+    const fromNitro = { stateFrom: 22_207_817n };
+    expect((await probe(fromNitro)).archive).toBe(false);
+
+    const spec = { ...SPEC, stateHistoryFromBlock: 22_207_817n };
+    expect((await probeEndpoint(fakeClient(fromNitro).client, "u", spec)).archive).toBe(true);
+    const later = await probeEndpoint(fakeClient({ stateFrom: 22_207_818n }).client, "u", spec);
+    expect([later.archive, later.recentState]).toEqual([false, true]);
   });
 
   it("ends every log window at the same block behind head, so ranges are nested supersets", async () => {

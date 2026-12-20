@@ -6,13 +6,15 @@ import { WriterLock } from "@/tracker/db/writer-lock";
 import { getCoverage } from "@/tracker/db/repositories/coverage";
 import { getCursor } from "@/tracker/db/repositories/cursors";
 import { countDiscoveryDiscrepancies, countPools } from "@/tracker/db/repositories/pools";
+import type { ScanFile } from "@/tracker/db/repositories/scan-file";
 import { factoryCountCall } from "@/tracker/discovery/factory-count-call";
 import { getFlavour } from "@/tracker/discovery/flavours";
 import { createGraphqlClient, GraphqlFatalError, subgraphUrl } from "@/tracker/discovery/graphql";
 import { LogDiscoverySource } from "@/tracker/discovery/log-source";
 import { discoveryLogStreamId, discoveryPinStreamId, discoveryStreamId, runDiscovery,
   type DiscoveryRunOptions, type DiscoveryRunResult } from "@/tracker/discovery/run";
-import { createdPoolIdsReader, sampleWindows, spotCheck, type WindowResult } from "@/tracker/discovery/spot-check";
+import { ScanFileDiscoverySource } from "@/tracker/discovery/scan-file-source";
+import { createdPoolIdsReader, firstSampledBlock, sampleWindows, spotCheck, type WindowResult } from "@/tracker/discovery/spot-check";
 import { SubgraphDiscoverySource } from "@/tracker/discovery/subgraph-source";
 import { findDiscoveryDeployment } from "@/tracker/discovery/targets";
 import { HyperSyncLogSource } from "@/tracker/logs/hypersync-source";
@@ -29,10 +31,13 @@ import type { NormalizedChain } from "@/types/chains";
  * `--source=hypersync` runs the same log scan with its pages read from HyperSync (token in
  * `ENVIO_TOKEN`): a long history in thousands of answers where the chain's endpoints need
  * hundreds of thousands of pages. Counts, pins and sampled windows are still read from the chain.
+ * `--scan-file=<path>` is a source of its own: the pools another tool's scan already holds for the
+ * deployment, each held to the checks a creation log gets, up to the block that scan reached. A
+ * logs run afterwards reads only the blocks since.
  *
  *  - v2 only: the factory's pool count (`factoryCountCall`) AT THE PINNED BLOCK must equal the registry count.
  *             Log pages also check factory count changes before committing each range.
- *  - subgraph and HyperSync runs: sampled block windows against creation logs read from the chain's endpoints.
+ *  - subgraph, HyperSync and scan file runs: sampled block windows against creation logs read from the chain's endpoints.
  *  - v3/v4 log scans: missing pools are inserted; extra/misdated rows are retained and flagged.
  *    v3 checks each log's tier, tick spacing and CREATE2 address; no on-chain count exists, so
  *    its coverage rests on the log pages alone.
@@ -49,7 +54,8 @@ import type { NormalizedChain } from "@/types/chains";
  * 130 = SIGINT, 143 = SIGTERM.
  */
 const usage = "usage: bun --no-env-file src/tools/discover.ts <CHAIN> <v2|v3|v4> <protocol> " +
-  "[--source=logs|subgraph|hypersync] [--rescan] [--migrate] [--max-range=<blocks>] --max-requests=<N> --max-seconds=<N>";
+  "[--source=logs|subgraph|hypersync | --scan-file=<path>] [--rescan] [--migrate] [--max-range=<blocks>] --max-requests=<N> --max-seconds=<N>";
+const SCAN_FILE_FLAG = "--scan-file=";
 const SOURCES = ["logs", "subgraph", "hypersync"] as const;
 const HYPERSYNC_URLS: Partial<Record<NormalizedChain, string>> = { BASE: "https://base.hypersync.xyz" };
 /** how far behind the head a subgraph may be: an hour, which is 300 of ETH's blocks and 18,000 of Base's */
@@ -61,6 +67,7 @@ function parseArgs(args: string[]) {
   if (!chain || !["v2", "v3", "v4"].includes(family ?? "") || !protocol) throw new Error(usage);
   const limits = new Map<string, number>();
   let source: (typeof SOURCES)[number] | undefined;
+  let scanFile: string | undefined;
   let rescan = false;
   let allowMigrations = false;
   for (const flag of flags) {
@@ -68,6 +75,9 @@ function parseArgs(args: string[]) {
     if (named) {
       if (source) throw new Error(usage);
       source = named;
+    } else if (flag.startsWith(SCAN_FILE_FLAG)) {
+      if (scanFile !== undefined || flag === SCAN_FILE_FLAG) throw new Error(usage);
+      scanFile = flag.slice(SCAN_FILE_FLAG.length);
     } else if (flag === "--rescan") {
       if (rescan) throw new Error(usage);
       rescan = true;
@@ -86,12 +96,13 @@ function parseArgs(args: string[]) {
   const maxSeconds = limits.get("max-seconds");
   if (maxRequests === undefined || maxSeconds === undefined) throw new Error(usage);
   if (!Number.isSafeInteger(maxSeconds * 1000)) throw new Error("Time budget is too large");
-  return { chain, family: family!, protocol, source, rescan, allowMigrations, maxRequests, maxSeconds, maxRange: limits.get("max-range") };
+  if (scanFile !== undefined && (source || rescan)) throw new Error("A scan file is a source of its own and cannot be used for a log rescan");
+  return { chain, family: family!, protocol, source, scanFile, rescan, allowMigrations, maxRequests, maxSeconds, maxRange: limits.get("max-range") };
 }
 
 async function main(args: string[]): Promise<number> {
   if (args.length === 1 && args[0] === "--help") { console.log(usage); return 0; }
-  const { chain, family, protocol, source: requestedSource, rescan, allowMigrations, maxRequests, maxSeconds, maxRange } = parseArgs(args);
+  const { chain, family, protocol, source: requestedSource, scanFile, rescan, allowMigrations, maxRequests, maxSeconds, maxRange } = parseArgs(args);
   const config = getChainConfig(chain);
   // The chain's `maxRange` is sized for the runner's widest filter, every family's events at once
   // (Base: 500 blocks). This tool reads one factory's creation events, which an endpoint may serve
@@ -99,7 +110,7 @@ async function main(args: string[]): Promise<number> {
   const getLogs = maxRange === undefined ? config.getLogs : { ...config.getLogs, maxRange };
   const deployment = findDiscoveryDeployment(config.chain, family, protocol);
   const { target, subgraph } = deployment;
-  const mode = requestedSource ?? (rescan || !subgraph ? "logs" : "subgraph");
+  const mode = scanFile !== undefined ? "scan-file" : requestedSource ?? (rescan || !subgraph ? "logs" : "subgraph");
   if (mode === "subgraph" && (!subgraph || rescan)) {
     throw new Error("Subgraph mode requires a declared subgraph and cannot be used for a log rescan");
   }
@@ -127,6 +138,7 @@ async function main(args: string[]): Promise<number> {
   let exitCode = 2;
   let writerLock: WriterLock | undefined;
   let db: TrackerDb | undefined;
+  let scan: ScanFile | undefined;
   let schemaReady = false;
 
   function checkBudget(method: string) {
@@ -153,7 +165,10 @@ async function main(args: string[]): Promise<number> {
   const logSource = new LogDiscoverySource({
     pool, logs: new RangeLogSource({ pool, config: { chain: config.chain, getLogs } }), deployment, confirmations: config.discoveryConfirmations,
   });
-  const source = mode === "logs" ? logSource : mode === "hypersync" ? new LogDiscoverySource({
+  if (scanFile !== undefined) scan = openTrackerDb(scanFile, { readonly: true });
+  const source = mode === "logs" ? logSource : mode === "scan-file" ? new ScanFileDiscoverySource({
+    file: scan!, pool, deployment, confirmations: config.discoveryConfirmations,
+  }) : mode === "hypersync" ? new LogDiscoverySource({
     pool, deployment, confirmations: config.discoveryConfirmations,
     logs: new HyperSyncLogSource({ chain: config.chain, url: hyperSyncUrl!, token: hyperSyncToken!,
       fetch: (async (input, init) => {
@@ -194,7 +209,7 @@ async function main(args: string[]): Promise<number> {
     schemaReady = true;
     console.log(`[discovery] ${config.chain} ${family} ${protocol}; source: ${mode}; database: ${dbPath}`);
     console.log(`[discovery] budget: ${maxRequests} requests, ${maxSeconds}s; report: ${reportPath}`);
-    result = await runDiscovery({ db, source, target, deployBlock: deployment.deployBlock, rescan, fromIndexer: mode === "hypersync",
+    result = await runDiscovery({ db, source, target, deployBlock: deployment.deployBlock, rescan, fromIndexer: mode === "hypersync" || mode === "scan-file",
       verify: target.family === "v2" ? (pin) => verifyExactCount(pin.number) : undefined,
       onPage(page) {
         progress = page;
@@ -229,7 +244,12 @@ async function main(args: string[]): Promise<number> {
       const widestLogsRange = Math.max(0, ...config.rpcs.filter((rpc) => rpc.roles.includes("logs"))
         .map((rpc) => rpc.measured.maxLogsRangeByAddress));
       const windowSize = BigInt(Math.min(widestLogsRange, 10_000));
-      const windows = sampleWindows(deployment.deployBlock, result.pin.number, windowSize, SPOT_WINDOWS);
+      const sampledFrom = firstSampledBlock(deployment, config.stateHistoryFromBlock);
+      if (sampledFrom > deployment.deployBlock) {
+        console.log(`[discovery] no window sampled in ${deployment.deployBlock}..${sampledFrom - 1n}: ` +
+          `no node holds the state there that a v2 window is counted against`);
+      }
+      const windows = sampleWindows(sampledFrom, result.pin.number, windowSize, SPOT_WINDOWS);
       sampledWindows = await spotCheck({ db, deployment, windows, readCreatedPoolIds: createdPoolIdsReader(pool, logSource) });
       for (const window of sampledWindows) {
         const clean = window.missing.length === 0 && window.extra.length === 0;
@@ -261,7 +281,7 @@ async function main(args: string[]): Promise<number> {
       const flagged = schemaReady ? countDiscoveryDiscrepancies(db!, target) : null;
       const finishedAt = new Date().toISOString();
       await mkdir("data", { recursive: true });
-      await writeFile(reportPath, JSON.stringify({ chain: config.chain, family, protocol, stage: "3d", mode, rescan, status,
+      await writeFile(reportPath, JSON.stringify({ chain: config.chain, family, protocol, stage: "3d", mode, scanFile, rescan, status,
         startedAt, finishedAt, elapsedMs: Date.now() - started, dbPath, target, deployBlock: deployment.deployBlock,
         maxRequests, maxSeconds, maxRange: getLogs.maxRange, sent, rpcRequests: sent - subgraphRequests - hyperSyncRequests, subgraphRequests, hyperSyncRequests,
         stopReason, progress, result, failure, exactCount, sampledWindows, coverage, logCoverage, parkedPin,
@@ -270,6 +290,7 @@ async function main(args: string[]): Promise<number> {
       console.log(`[discovery] ${sent} requests; report: ${reportPath}`);
     } finally {
       db?.close();
+      scan?.close();
       writerLock?.release();
       process.off("SIGINT", onInterrupt);
       process.off("SIGTERM", onTerminate);

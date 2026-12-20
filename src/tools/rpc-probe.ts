@@ -62,6 +62,7 @@ const spec: ProbeSpec = {
   ranges: DEFAULT_RANGES,
   multicall3: config.multicall3,
   multicallSizes: DEFAULT_MULTICALL_SIZES,
+  stateHistoryFromBlock: config.stateHistoryFromBlock,
 };
 
 console.log(

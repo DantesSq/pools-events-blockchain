@@ -7,7 +7,8 @@ import { openTrackerDb } from "@/tracker/db/open";
 import { recordCoverage } from "@/tracker/db/repositories/coverage";
 import { upsertPools } from "@/tracker/db/repositories/pools";
 import { WriterLock } from "@/tracker/db/writer-lock";
-import { address, initializeLog, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
+import { address, initializeLog, pairLog, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
+import { scanFile, type ScanFixtureRow } from "@/tracker/discovery/__tests__/scan-file-fixtures";
 import { decodeCreationLog } from "@/tracker/discovery/creation-logs";
 import { discoveryStreamId } from "@/tracker/discovery/run";
 import { findDiscoveryDeployment } from "@/tracker/discovery/targets";
@@ -39,6 +40,27 @@ async function run(args = defaults, scenario = "success", cwd = directory(), env
     expect(stdout + stderr + JSON.stringify(report)).not.toContain("gateway.thegraph.com");
     return { cwd, code, stdout, stderr, report, audit, reports };
   } finally { clearTimeout(timeout); }
+}
+
+/** One of the two pools the offline chain holds for the deployment (blocks +0 and +5), as another tool's scan would store it. */
+function scannedRow(deployment: typeof v4, index: number): ScanFixtureRow {
+  const blockNumber = deployment.deployBlock + BigInt(index * 5);
+  const log = deployment.target.family === "v4" ? initializeLog({ blockNumber, currency1: address(index + 2) })
+    : pairLog({ blockNumber, token1: address(index + 2), pairCount: BigInt(index + 1) });
+  const { record } = decodeCreationLog(deployment, log);
+  return { pool: record.poolId, token0: record.token0, token1: record.token1, fee: record.fee, tickSpacing: record.tickSpacing,
+    hooks: record.hooks, block: Number(blockNumber), logIndex: log.logIndex };
+}
+
+function scanned(deployment: typeof v4): ScanFixtureRow[] {
+  return [scannedRow(deployment, 0), scannedRow(deployment, 1)];
+}
+
+/** A scan file on disk, outside the run's own folder. */
+function scanPath(deployment: typeof v4, rows = scanned(deployment), scannedTo = deployment.deployBlock + 9n) {
+  const path = join(directory(), "scan.db");
+  scanFile(deployment, rows, { scannedTo, path }).close();
+  return path;
 }
 
 describe("discovery CLI arguments", () => {
@@ -288,5 +310,70 @@ describe("discovery CLI existing verification paths", () => {
     expect(t.report).toMatchObject({ status: "unverified", coverage: [], sampledWindows: [], registryCount: 2,
       exactCount: { onChain: "3", inRegistry: 2 } });
     expect(t.report.parkedPin).not.toBeNull();
+  });
+});
+
+describe("discovery CLI scan file execution", () => {
+  const budgets = ["--max-requests=100", "--max-seconds=20"];
+  const whole = [{ from: String(v4.deployBlock), to: String(v4.deployBlock + 9n) }];
+
+  it("loads a scan file's pools, samples them against the chain, and leaves log coverage for a rescan to earn", async () => {
+    const path = scanPath(v4);
+    const t = await run(["ETH", "v4", "uniswap", `--scan-file=${path}`, ...budgets]);
+    expect(t.code).toBe(0); expect(t.stderr).toBe("");
+    expect(t.report).toMatchObject({ chain: "ETH", family: "v4", mode: "scan-file", scanFile: path, status: "completed", parkedPin: null,
+      registryCount: 2, flagged: 0, subgraphRequests: 0, hyperSyncRequests: 0, coverage: whole, logCoverage: [],
+      result: { pages: 1, seen: 2, inserted: 2, rejected: 0 } });
+    expect(t.report.sampledWindows).toHaveLength(6);
+    expect(t.report.sampledWindows.every((window: any) => !window.missing.length && !window.extra.length)).toBe(true);
+    expect(t.report.sent).toBe(t.audit.length); expect(t.report.rpcRequests).toBe(t.report.sent);
+
+    const rescan = await run(["ETH", "v4", "uniswap", "--source=logs", "--rescan", ...budgets], "success", t.cwd);
+    expect(rescan.code).toBe(0);
+    expect(rescan.report).toMatchObject({ mode: "logs", status: "completed", registryCount: 2, flagged: 0, logCoverage: whole,
+      result: { pages: 2, inserted: 0 } });
+  });
+  it("fails the run when a sampled window holds a pool the scan left out", async () => {
+    const t = await run(["ETH", "v4", "uniswap", `--scan-file=${scanPath(v4, scanned(v4).slice(0, 1))}`, ...budgets]);
+    expect(t.code).toBe(2);
+    expect(t.report).toMatchObject({ status: "unverified", registryCount: 1, logCoverage: [] });
+    expect(t.report.sampledWindows.some((window: any) => window.missing.length === 1)).toBe(true);
+  });
+  it("stops at the block the scan reached, and a logs run reads only the blocks since", async () => {
+    const reached = v4.deployBlock + 6n;
+    const t = await run(["ETH", "v4", "uniswap", `--scan-file=${scanPath(v4, scanned(v4), reached)}`, ...budgets]);
+    expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ status: "completed", registryCount: 2, logCoverage: [],
+      coverage: [{ from: String(v4.deployBlock), to: String(reached) }], result: { pin: { number: String(reached) } } });
+
+    const since = await run(["ETH", "v4", "uniswap", "--source=logs", ...budgets], "success", t.cwd);
+    expect(since.code).toBe(0);
+    expect(since.report).toMatchObject({ mode: "logs", status: "completed", registryCount: 2, coverage: whole,
+      logCoverage: [{ from: String(reached + 1n), to: String(v4.deployBlock + 9n) }], result: { from: String(reached + 1n), inserted: 0 } });
+    expect(since.audit.slice(t.audit.length).filter((entry) => entry.method === "eth_getLogs")).toHaveLength(1);
+  });
+  it("holds a v2 scan to the factory's count at the scan's last block", async () => {
+    const args = ["ETH", "v2", "uniswap", `--scan-file=${scanPath(v2)}`, ...budgets];
+    const t = await run(args);
+    expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ mode: "scan-file", status: "completed", registryCount: 2, logCoverage: [],
+      exactCount: { blockNumber: String(v2.deployBlock + 9n), onChain: "2", inRegistry: 2 } });
+    const short = await run(args, "count-mismatch");
+    expect(short.code).toBe(2);
+    expect(short.report).toMatchObject({ status: "unverified", registryCount: 2, sampledWindows: [], exactCount: { onChain: "3", inRegistry: 2 } });
+    expect(short.report.parkedPin).not.toBeNull();
+  });
+
+  const refusals: [string, () => string[]][] = [
+    ["a log rescan", () => [`--scan-file=${scanPath(v4)}`, "--rescan"]],
+    ["a second source", () => [`--scan-file=${scanPath(v4)}`, "--source=logs"]],
+    ["two files", () => [`--scan-file=${scanPath(v4)}`, `--scan-file=${scanPath(v4)}`]],
+    ["an empty path", () => ["--scan-file="]],
+    ["a file that does not exist", () => [`--scan-file=${join(directory(), "missing.db")}`]],
+    ["a file that holds another deployment", () => [`--scan-file=${scanPath(v2)}`]],
+  ];
+  for (const [name, flags] of refusals) it(`refuses a scan file with ${name} before side effects`, async () => {
+    const t = await run(["ETH", "v4", "uniswap", ...flags(), ...budgets]);
+    expect(t.code).toBe(1); expect(t.stderr.length).toBeGreaterThan(0); expect(readdirSync(t.cwd)).toEqual([]);
   });
 });

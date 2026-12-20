@@ -6,7 +6,7 @@ import { upsertPools } from "../../db/repositories/pools";
 import { getFlavour, type DiscoveryTarget } from "../flavours";
 import type { GraphqlClient } from "../graphql";
 import type { RpcPool } from "../../providers/pool";
-import { createdPoolIdsReader, sampleWindows, spotCheck } from "../spot-check";
+import { createdPoolIdsReader, firstSampledBlock, sampleWindows, spotCheck } from "../spot-check";
 import { SubgraphDiscoverySource } from "../subgraph-source";
 import { discoveryDeployments } from "../targets";
 import type { DiscoveryPage, RegistryRecord } from "../types";
@@ -122,6 +122,24 @@ describe("sampleWindows", () => {
 
   it("collapses to one window when the range is smaller than a window", () => {
     expect(sampleWindows(100n, 500n, 10_000n, 6)).toEqual([{ from: 100n, to: 500n }]);
+  });
+});
+
+describe("firstSampledBlock", () => {
+  const NITRO = 22_207_817n;
+  const arbitrum = (family: string, protocol: string) =>
+    discoveryDeployments("ARBITRUM").find(({ target }) => target.family === family && target.protocol === protocol)!;
+
+  it("starts a v2 factory older than the chain's state one block after it, so the count before the window can be read", () => {
+    expect(arbitrum("v2", "sushiswap").deployBlock).toBe(70n);
+    expect(firstSampledBlock(arbitrum("v2", "sushiswap"), NITRO)).toBe(NITRO + 1n);
+  });
+
+  it("leaves a younger v2 factory, every v3 and v4 deployment and a chain with all its state at the deploy block", () => {
+    expect(firstSampledBlock(arbitrum("v2", "pancakeswap"), NITRO)).toBe(101_022_992n);
+    expect(firstSampledBlock(arbitrum("v3", "uniswap"), NITRO)).toBe(165n);
+    expect(firstSampledBlock(arbitrum("v2", "sushiswap"))).toBe(70n);
+    expect(firstSampledBlock({ ...arbitrum("v2", "sushiswap"), deployBlock: NITRO }, NITRO)).toBe(NITRO);
   });
 });
 

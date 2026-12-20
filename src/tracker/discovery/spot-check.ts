@@ -33,6 +33,17 @@ export interface WindowResult {
   extra: string[];
 }
 
+/**
+ * The block a deployment's windows start at. A v2 window is held to the factory's count one block
+ * before it and at its end, so where a chain's first blocks hold no state it starts one block after
+ * state does. v3 and v4 windows compare logs alone and start at the deploy block everywhere.
+ */
+export function firstSampledBlock(deployment: DiscoveryDeployment, stateHistoryFromBlock?: bigint): bigint {
+  const { target, deployBlock } = deployment;
+  if (target.family !== "v2" || stateHistoryFromBlock === undefined || deployBlock >= stateHistoryFromBlock) return deployBlock;
+  return stateHistoryFromBlock + 1n;
+}
+
 /** `count` windows of `size` blocks: the first and the last of the range, the rest evenly between. */
 export function sampleWindows(
   from: bigint,

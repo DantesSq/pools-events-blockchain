@@ -7,6 +7,8 @@ import { UNISWAP_V2_ETH } from "./chains/ethereum";
 import { UNISWAP_V2_ROBINHOOD } from "./chains/robinhood";
 import { UNISWAP_V2_BASE } from "./chains/base";
 import { UNISWAP_V2_BSC } from "./chains/bsc";
+import { UNISWAP_V2_POLYGON } from "./chains/polygon";
+import { UNISWAP_V2_ARBITRUM } from "./chains/arbitrum";
 
 /**
  * Uniswap v2 — the reference implementation every other fork in this registry is a copy of.
@@ -32,5 +34,12 @@ export const UNISWAP_V2: V2Protocol = {
     return deriveV2PairAddress(deployment, tokenA, tokenB);
   },
 
-  chains: { ETH: UNISWAP_V2_ETH, ROBINHOOD: UNISWAP_V2_ROBINHOOD, BASE: UNISWAP_V2_BASE, BSC: UNISWAP_V2_BSC },
+  chains: {
+    ETH: UNISWAP_V2_ETH,
+    ROBINHOOD: UNISWAP_V2_ROBINHOOD,
+    BASE: UNISWAP_V2_BASE,
+    BSC: UNISWAP_V2_BSC,
+    POLYGON: UNISWAP_V2_POLYGON,
+    ARBITRUM: UNISWAP_V2_ARBITRUM,
+  },
 };

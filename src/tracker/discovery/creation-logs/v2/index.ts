@@ -18,15 +18,26 @@ export function decodeV2Creation(deployment: DiscoveryDeployment, log: CreationL
 }
 
 function decodeUniV2Creation(deployment: DiscoveryDeployment, venue: V2Venue, log: CreationLog): DecodedCreation {
-  const { target, creationEvent } = deployment;
+  const { token0, token1, pair, pairCount } = decodePairCreated(log, deployment.creationEvent.event);
+  return { pairCount, record: uniV2PairRecord(deployment, venue, { token0, token1, pair }, log.blockNumber) };
+}
+
+/** A UniV2 pair as its registry record, once its address is the registered factory's CREATE2 of its tokens: a log's pair, or one somebody else read. */
+export function uniV2PairRecord(
+  deployment: DiscoveryDeployment,
+  venue: V2Venue,
+  created: { token0: Address; token1: Address; pair: Address },
+  createdBlock: bigint,
+): RegistryRecord {
+  const { target } = deployment;
+  const { token0, token1, pair } = created;
   if (normalizeAddress(venue.deployment.factory) !== target.sourceAddress) {
     throw new Error("Creation decoder requires the registered UniV2 factory");
   }
-  const { token0, token1, pair, pairCount } = decodePairCreated(log, creationEvent.event);
   if (normalizeAddress(venue.protocol.pairAddress(venue.deployment, token0, token1)) !== pair) {
     throw new Error("PairCreated address differs from the registered CREATE2 derivation");
   }
-  return { pairCount, record: creationRecord(target, pair, token0, token1, log.blockNumber) };
+  return creationRecord(target, pair, token0, token1, createdBlock);
 }
 
 /**

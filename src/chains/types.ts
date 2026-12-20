@@ -75,6 +75,13 @@ export interface ChainConfig {
 
   stateGapThresholdBlocks: number;
 
+  /**
+   * The first block any node holds state at, on a chain whose earlier blocks come from a system its
+   * nodes no longer run (ARBITRUM before Nitro). Their logs are served, their state is not. The
+   * probe tests `archive` here, and v2 discovery samples no window before it. Unset: block 1.
+   */
+  stateHistoryFromBlock?: bigint;
+
   /** optional so chains that run no state workflow yet need not set it; a workflow refuses to start without it */
   checkpointIntervalBlocks?: number;
 
@@ -115,6 +122,7 @@ export interface RpcEndpoint {
 export interface RpcCapabilities {
   probedAt: string;
   supportsBatch?: boolean;
+  /** serves state at the chain's first block with state: block 1, or its `stateHistoryFromBlock` */
   archive: boolean;
   /** serves state ~1000 blocks behind head — the minimum for block-pinned snapshots and repair */
   recentState: boolean;

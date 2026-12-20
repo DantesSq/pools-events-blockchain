@@ -3,6 +3,7 @@ import type { V2Deployment } from "../../core/types";
 import type { V2Protocol } from "../protocol";
 import { deriveV2PairAddress } from "../create2";
 import { UNIV2_PAIR_CREATED_EVENT, UNIV2_SWAP_EVENT, UNIV2_SYNC_EVENT } from "../univ2-abi";
+import { PANCAKE_V2_ARBITRUM } from "./chains/arbitrum";
 import { PANCAKE_V2_ETH } from "./chains/ethereum";
 
 /**
@@ -33,5 +34,5 @@ export const PANCAKESWAP_V2: V2Protocol = {
     return deriveV2PairAddress(deployment, tokenA, tokenB);
   },
 
-  chains: { ETH: PANCAKE_V2_ETH },
+  chains: { ETH: PANCAKE_V2_ETH, ARBITRUM: PANCAKE_V2_ARBITRUM },
 };

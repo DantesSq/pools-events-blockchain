@@ -27,6 +27,8 @@ export interface ProbeSpec {
   multicall3: Address;
   /** ascending calls per multicall; the emitter's pairs (`allPairs`) are the targets */
   multicallSizes: readonly number[];
+  /** the chain's `stateHistoryFromBlock`: where `archive` is tested. Unset: block 1. */
+  stateHistoryFromBlock?: bigint;
 }
 
 export interface LadderResult {
@@ -204,8 +206,9 @@ export async function probeEndpoint(
     if (batchError) report.batchError = batchError;
   }
 
-  // address(0)'s balance is state on every EVM chain, at every block
-  const archiveError = await errorOf(() => client.getBalance({ address: ZERO_ADDRESS, blockNumber: 1n }));
+  // address(0)'s balance is state on every EVM chain, at every block a node holds state at
+  const oldestStateBlock = spec.stateHistoryFromBlock ?? 1n;
+  const archiveError = await errorOf(() => client.getBalance({ address: ZERO_ADDRESS, blockNumber: oldestStateBlock }));
   report.archive = archiveError === null;
   if (archiveError) report.archiveError = archiveError;
 

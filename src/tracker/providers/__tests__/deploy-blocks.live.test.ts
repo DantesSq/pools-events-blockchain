@@ -15,8 +15,9 @@ import { createRpcPool } from "../pool";
  * first pairs were created and nothing downstream could notice — and it is exactly what the
  * "no code one block earlier" half catches.
  *
- * Gate: TRACKER_LIVE=1. Deployments on a chain with no `ChainConfig` yet (ROBINHOOD) are reported
- * as skipped, not silently ignored.
+ * Gate: TRACKER_LIVE=1. Deployments on a chain with no `ChainConfig` yet, and those older than a
+ * chain's state history (two on ARBITRUM, from before Nitro), are reported as skipped, not silently
+ * ignored.
  */
 
 const LIVE = process.env.TRACKER_LIVE === "1";
@@ -48,6 +49,11 @@ maybe("deployBlock — live", () => {
     const config = (CHAINS as Record<string, ChainConfig | undefined>)[deployment.chain];
     if (!config) {
       it.skip(`${deployment.label}: no chain config yet`, () => {});
+      continue;
+    }
+    // the check reads code one block before the deploy block, which must be a block with state
+    if (config.stateHistoryFromBlock !== undefined && deployment.deployBlock <= config.stateHistoryFromBlock) {
+      it.skip(`${deployment.label}: deployed before block ${config.stateHistoryFromBlock}, where no node holds state`, () => {});
       continue;
     }
 
