@@ -3,7 +3,7 @@ import type { ChainConfig } from "@/chains/types";
 import type { BanList } from "@/sources/bans";
 import { AUTO_CONNECTOR_SOURCE_ID } from "@/sources/types";
 import type { TrackerDb } from "../db/open";
-import { listPoolsTouching, type TokenPairPool } from "../db/repositories/pools";
+import { listPoolsTouching, tokensOnMorePoolsThan, type TokenPairPool } from "../db/repositories/pools";
 import { stateFamilies } from "../runner/state-families";
 import { streamIdOf } from "@/redis/publisher";
 import { selectEligible, trackedTokens } from "../v2/selection";
@@ -23,23 +23,37 @@ export type FamilyPool = TokenPairPool & { family: Family };
  * - `targetLinks`: a target with a connector;
  * - `hubLinks`: a connector with a hub.
  * A token with a target link alone is no connector: without a hub link there is no route.
+ * - `unsearched`: the targets, and the tokens across from a target, on more pools than the chain's
+ *   cap (D81). None of their pools was read, so none of them made or became a connector.
  */
-export type ConnectorLinks = { connectors: Set<Address>; targetLinks: FamilyPool[]; hubLinks: FamilyPool[] };
+export type ConnectorLinks = { connectors: Set<Address>; targetLinks: FamilyPool[]; hubLinks: FamilyPool[]; unsearched: Address[] };
 
 export function connectorLinks(db: TrackerDb, config: ChainConfig, whitelist: EffectiveWhitelist, bans?: Pick<BanList, "pools">): ConnectorLinks {
-  const touching = poolsTouching(db, config, targetsOf(whitelist));
-  const outside = new Set<Address>();
+  const targets = withinPoolCap(db, config, targetsOf(whitelist));
+  const touching = poolsTouching(db, config, targets.searched);
+  const across = new Set<Address>();
   for (const pool of touching) {
     const other = otherSide(pool, whitelist, "target");
-    if (other && !whitelist.tokens.has(other) && !whitelist.denied.has(other)) outside.add(other);
+    if (other && !whitelist.tokens.has(other) && !whitelist.denied.has(other)) across.add(other);
   }
+  const candidates = withinPoolCap(db, config, across);
+  const outside = new Set(candidates.searched);
+  const unsearched = [...targets.unsearched, ...candidates.unsearched];
   const probe = withConnectors(whitelist, outside);
   const hubLinked = eligiblePools(poolsTouching(db, config, outside), probe, config, bans)
     .filter((pool) => otherSide(pool, whitelist, "hub") !== undefined && outside.has(otherSide(pool, whitelist, "hub")!));
   const withHub = new Set(hubLinked.map((pool) => otherSide(pool, whitelist, "hub")!));
   const targetLinks = eligiblePools(touching, probe, config, bans).filter((pool) => withHub.has(otherSide(pool, whitelist, "target")!));
   const connectors = new Set(targetLinks.map((pool) => otherSide(pool, whitelist, "target")!));
-  return { connectors, targetLinks, hubLinks: hubLinked.filter((pool) => connectors.has(otherSide(pool, whitelist, "hub")!)) };
+  return { connectors, targetLinks, hubLinks: hubLinked.filter((pool) => connectors.has(otherSide(pool, whitelist, "hub")!)), unsearched };
+}
+
+/** D81: every pool of a searched token is read, so on a chain with a cap the tokens on more pools than it are set aside. */
+function withinPoolCap(db: TrackerDb, config: ChainConfig, tokens: Iterable<Address>): { searched: Address[]; unsearched: Address[] } {
+  const list = [...tokens];
+  if (config.connectorMaxPoolsPerToken === undefined) return { searched: list, unsearched: [] };
+  const over = new Set<string>(tokensOnMorePoolsThan(db, config.chain, list, config.connectorMaxPoolsPerToken));
+  return { searched: list.filter((token) => !over.has(token.toLowerCase())), unsearched: list.filter((token) => over.has(token.toLowerCase())) };
 }
 
 export function targetsOf(whitelist: EffectiveWhitelist): Address[] {

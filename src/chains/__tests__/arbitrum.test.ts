@@ -40,6 +40,16 @@ describe("ARBITRUM's contracts", () => {
     expect(ARBITRUM.pollIntervalMs).toBeGreaterThanOrEqual(2_000);
   });
 
+  it("has two operators for what one alone held: a reorg window in one read, and state from Nitro's first block", () => {
+    const { blockTimeMs, reorgDepth, rpcs } = ARBITRUM;
+    // TipRead's widest read: the window, its two ends, and the blocks of the 5 s and 2 s it allows a head to age
+    const window = reorgDepth + 2 + Math.ceil(5_000 / blockTimeMs) + Math.ceil(2_000 / blockTimeMs);
+    const wide = rpcs.filter(({ roles, measured }) => roles.includes("block-logs") && measured.maxLogsRangeByDenseTopic >= window);
+    expect(wide.map(({ url }) => new URL(url).host)).toEqual(["arb1.arbitrum.io", "public-arb-mainnet.fastnode.io"]);
+    const oldState = rpcs.filter(({ roles, measured }) => roles.includes("state") && measured.archive);
+    expect(oldState.map(({ url }) => new URL(url).host)).toEqual(["arbitrum-one-public.nodies.app", "arbitrum-one.rpc.sentio.xyz"]);
+  });
+
   it("derive the WETH/USDC pair each v2 factory's getPair returned at block 535,046,335", () => {
     const pair = (protocol: string) => {
       const venue = resolveV2Venue(protocol, "ARBITRUM");

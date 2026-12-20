@@ -216,8 +216,10 @@ export function listPoolsByIds(
 
 /**
  * Pools of one family whose BOTH tokens are in `tokens` — the tracking rule's registry query.
- * The set travels as one JSON array so its size never meets SQLite's bound-variable limit, and
- * each side still hits its `(chain, tokenN)` index.
+ * The set travels as one JSON array so its size never meets SQLite's bound-variable limit.
+ * SQLITE WALKS THE WHOLE FAMILY FOR IT (through `pools_source_block`, seen on 2026-12-20): 20 s for
+ * BASE's 15.7M v4 pools on a laptop. Naming a token index was slower there, as a hub is on millions
+ * of pools. `listPoolsBetween` is the query for a few tokens newly in the set.
  */
 export function listPoolsByTokens(
   db: TrackerDb,
@@ -256,6 +258,32 @@ export function listPoolsByTokensSince(
 }
 
 /**
+ * Pools of one family with one token in `tokens` and the other in `listed`, which holds `tokens`
+ * too: what `listPoolsByTokens(listed)` gains when `tokens` join the set. Each side through its
+ * token index, named as in `listPoolsTouching`, so the cost is the pools of `tokens` and not the
+ * family's. Every family's pools of a token are read, the index holding no family.
+ */
+export function listPoolsBetween(
+  db: TrackerDb,
+  scope: Pick<PoolScope, "chain" | "family">,
+  tokens: Iterable<Address>,
+  listed: Iterable<Address>
+): TokenPairPool[] {
+  const own = JSON.stringify([...new Set([...tokens].map((token) => token.toLowerCase()))]);
+  const all = JSON.stringify([...new Set([...listed].map((token) => token.toLowerCase()))]);
+  return db
+    .query<TokenPairRow, [string, string, string, string, string, string, string, string, string]>(
+      `SELECT ${TOKEN_PAIR_COLUMNS} FROM pools INDEXED BY pools_token0 ` +
+        "WHERE chain = ? AND token0 IN (SELECT value FROM json_each(?)) AND family = ? AND token1 IN (SELECT value FROM json_each(?)) " +
+        `UNION ALL SELECT ${TOKEN_PAIR_COLUMNS} FROM pools INDEXED BY pools_token1 ` +
+        "WHERE chain = ? AND token1 IN (SELECT value FROM json_each(?)) AND family = ? AND token0 IN (SELECT value FROM json_each(?)) " +
+        "AND token0 NOT IN (SELECT value FROM json_each(?)) ORDER BY pool_id"
+    )
+    .all(scope.chain, own, scope.family, all, scope.chain, own, scope.family, all, own)
+    .map(toTokenPairPool);
+}
+
+/**
  * Pools of one family with EITHER token in `tokens`: who a token's pools reach, for the connectors.
  * Each side through its own token index, named: left to itself SQLite takes `pools_source_block`
  * and scans the whole family, about a second for ETH's 540,000 v2 pairs (2026-12-09). A pool with
@@ -277,6 +305,23 @@ export function listPoolsTouching(
     )
     .all(scope.chain, list, scope.family, scope.chain, list, scope.family, list)
     .map(toTokenPairPool);
+}
+
+/**
+ * The tokens of `tokens` on more than `limit` of the chain's pools, every family counted. Each side
+ * is counted in its token index alone and no further than the limit, so a token on eight million
+ * pools (WETH on BASE) costs what one just over the limit does.
+ */
+export function tokensOnMorePoolsThan(db: TrackerDb, chain: NormalizedChain, tokens: Iterable<Address>, limit: number): Address[] {
+  const list = JSON.stringify([...new Set([...tokens].map((token) => token.toLowerCase()))]);
+  return db
+    .query<{ token: Address }, [string, string, number, string, number, number]>(
+      "SELECT list.value AS token FROM json_each(?) AS list WHERE " +
+        "(SELECT COUNT(*) FROM (SELECT 1 FROM pools INDEXED BY pools_token0 WHERE chain = ? AND token0 = list.value LIMIT ?)) + " +
+        "(SELECT COUNT(*) FROM (SELECT 1 FROM pools INDEXED BY pools_token1 WHERE chain = ? AND token1 = list.value LIMIT ?)) > ?"
+    )
+    .all(list, chain, limit + 1, chain, limit + 1, limit)
+    .map(({ token }) => token);
 }
 
 /**

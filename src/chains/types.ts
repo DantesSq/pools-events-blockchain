@@ -89,6 +89,13 @@ export interface ChainConfig {
   v4ReplayLimitBlocks?: number;
 
   /**
+   * A token on more of the chain's pools than this is not searched for connectors (D81): the search
+   * reads every pool of a token, and BASE has tokens on over a million. Such a token is still
+   * tracked through its pools with listed tokens, and never becomes a connector. Unset: no cap.
+   */
+  connectorMaxPoolsPerToken?: number;
+
+  /**
    * The most pools one step of a family reads. The rest wait for the next steps, each reading at its
    * own block, and the family is published once every pool was read or tried. Unset: all in one step.
    */

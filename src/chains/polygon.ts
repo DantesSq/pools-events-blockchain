@@ -58,11 +58,13 @@ export const POLYGON: ChainConfig = {
       },
     },
     {
-      // Second for ranges only. Each request lands on another backend: the VPS's recount of the
-      // same day logged 131 refusals from backends that cap at 500 blocks, where the probe's got
-      // 10,000. No old state, so no `state`.
+      // Second for ranges. Each request lands on another backend: the VPS's recount of the same
+      // day logged 131 refusals from backends that cap at 500 blocks, where the probe's got
+      // 10,000. `block-logs` so that a reorg window does not rest on quiknode alone, as drpc's
+      // 100 blocks cannot hold one: 264 blocks of every family's events, under that cap, came in
+      // one read on 2026-12-20 (684 logs, 0.54 MB; one backend). No old state, so no `state`.
       url: "https://poly.api.pocket.network",
-      roles: ["logs"],
+      roles: ["logs", "block-logs"],
       maxRequestsPerSecond: 1,
       measured: {
         probedAt: "2026-12-20",

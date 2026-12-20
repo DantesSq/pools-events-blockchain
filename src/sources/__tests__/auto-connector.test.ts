@@ -1,16 +1,18 @@
 import { describe, expect, it } from "bun:test";
 import type { Address } from "viem";
 import { ETHEREUM } from "@/chains/ethereum";
+import type { ChainConfig } from "@/chains/types";
 import { NATIVE_CURRENCY } from "@/pools/v4/core/abi";
 import { migrate } from "@/tracker/db/migrate";
 import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
-import { listPoolsByTokens, listPoolsTouching, upsertPools } from "@/tracker/db/repositories/pools";
+import { listPoolsByTokens, listPoolsTouching, tokensOnMorePoolsThan, upsertPools } from "@/tracker/db/repositories/pools";
 import type { RegistryRecord } from "@/tracker/discovery/types";
 import { stateFamilies } from "@/tracker/runner/state-families";
 import { selectEligible, trackedTokens } from "@/tracker/v2/selection";
 import { selectV4Eligible } from "@/tracker/v4/selection";
 import { v4Pool } from "@/tracker/v4/__tests__/fixtures/registry";
-import { createWhitelistManager, type WhitelistConfig, type WhitelistManager } from "@/tracker/whitelist/manager";
+import { connectorLinks, withConnectors } from "@/tracker/whitelist/connector-links";
+import { createWhitelistManager, type EffectiveWhitelist, type WhitelistConfig, type WhitelistManager } from "@/tracker/whitelist/manager";
 import { AutoConnectorSource } from "../auto-connector";
 import { AUTO_CONNECTOR_SOURCE_ID, type TokenEntry, type TokenSource } from "../types";
 
@@ -38,6 +40,7 @@ const TX = v2Pair(T, X);
 const X_WETH = v2Pair(X, WETH);
 const TV = v4Pool(T, V, { manager: MANAGER });
 const V_ETH = v4Pool(V, NATIVE_CURRENCY, { manager: MANAGER });
+const T_T2 = v2Pair(T, T2);
 const records: RegistryRecord[] = [
   TX, X_WETH, TV, V_ETH,
   // one hop only: Y is one pool from a connector, not from a target
@@ -47,7 +50,7 @@ const records: RegistryRecord[] = [
   // denied
   v2Pair(T, D), v2Pair(D, WETH),
   // a target already
-  v2Pair(T, T2), v2Pair(T2, WETH),
+  T_T2, v2Pair(T2, WETH),
   // a pool not tracked links nothing: a 50% fee, hooks that rewrite amounts
   v4Pool(T, F, { manager: MANAGER, fee: 500_000, tickSpacing: 200 }), v4Pool(F, NATIVE_CURRENCY, { manager: MANAGER }),
   v4Pool(T, K, { manager: MANAGER, hooks: HOOKS }), v4Pool(K, WETH, { manager: MANAGER }),
@@ -98,6 +101,16 @@ async function listedConnectors(connectors: AutoConnectorSource): Promise<Addres
   return (await connectors.fetch()).map(({ address }) => address).sort();
 }
 
+/** what the source works the connectors out from: the other sources' tokens, its own left out */
+function listedWhitelist({ db, listed }: Pick<ReturnType<typeof setup>, "db" | "listed">): EffectiveWhitelist {
+  return createWhitelistManager({ db, log: quiet, config: listed, sources: [] }).effective();
+}
+
+/** T is on 6 of the registry's pools, X on 3, T2, V and W on 2, T3 on 1 */
+function cappedAt(connectorMaxPoolsPerToken: number): ChainConfig {
+  return { ...ETHEREUM, connectorMaxPoolsPerToken };
+}
+
 function v2Tracked(db: TrackerDb, manager: WhitelistManager) {
   const tokens = trackedTokens(manager.effective());
   return selectEligible(listPoolsByTokens(db, { chain: "ETH", family: "v2" }, tokens), tokens);
@@ -115,6 +128,14 @@ describe("who a token's pools reach", () => {
     expect(pairsOf([T, T2])).toEqual(["aa/ab", "aa/bb", "aa/ef", "ab/c0"]);
     expect(pairsOf([X])).toEqual(["aa/bb", "bb/c0", "bb/cc"]);
     expect(listPoolsTouching(db, { chain: "ETH", family: "v4" }, [V]).map(({ poolId }) => poolId).sort()).toEqual([TV.poolId, V_ETH.poolId].sort());
+  });
+
+  it("names the tokens on more pools than a limit, every family counted and both sides", () => {
+    const { db } = setup();
+    // WETH as the chain file spells it: the registry's addresses are lowercase
+    expect(tokensOnMorePoolsThan(db, "ETH", [T, X, V, T3, ETHEREUM.wrappedNative.address], 2).sort()).toEqual([T, X, WETH].sort());
+    expect(tokensOnMorePoolsThan(db, "ETH", [T, X, V, T3], 6)).toEqual([]);
+    expect(tokensOnMorePoolsThan(db, "ETH", [T, X, V, T3], 5)).toEqual([T]);
   });
 });
 
@@ -187,6 +208,33 @@ describe("the auto-connector source", () => {
     expect(await without(`v4:${MANAGER}`, V_ETH.poolId)).toEqual([X, W].sort());
     // a ban names its stream: the same id on another one is another pool
     expect(await without("v3", TX.poolId)).toEqual([X, V, W].sort());
+  });
+
+  it("does not search a target on more pools than the chain's cap, which stays tracked through its pools with listed tokens (D81)", async () => {
+    const s = setup();
+    await refreshAll(s.manager);
+    const whitelist = listedWhitelist(s);
+    const links = connectorLinks(s.db, cappedAt(5), whitelist);
+    expect([...links.connectors]).toEqual([W]);
+    expect(links.unsearched).toEqual([T]);
+    const tokens = trackedTokens(withConnectors(whitelist, links.connectors));
+    const tracked = selectEligible(listPoolsByTokens(s.db, { chain: "ETH", family: "v2" }, tokens), tokens);
+    expect(tracked.has(T_T2.poolId)).toBe(true);
+    expect(tracked.has(TX.poolId)).toBe(false);
+  });
+
+  it("makes no connector of a token on more pools than the cap, and searches one on exactly that many (D81)", async () => {
+    const s = setup();
+    await refreshAll(s.manager);
+    const whitelist = listedWhitelist(s);
+    const atTheCap = connectorLinks(s.db, cappedAt(6), whitelist);
+    expect([...atTheCap.connectors].sort()).toEqual([X, V, W].sort());
+    expect(atTheCap.unsearched).toEqual([]);
+    // T3's one pool is searched and reaches W, which is on two
+    const tight = connectorLinks(s.db, cappedAt(1), whitelist);
+    expect([...tight.connectors]).toEqual([]);
+    expect(tight.unsearched).toEqual([T, T2, W]);
+    expect(connectorLinks(s.db, ETHEREUM, whitelist).unsearched).toEqual([]);
   });
 
   it("makes no connector of a token the ban list denies (D65)", async () => {

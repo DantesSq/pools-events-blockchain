@@ -94,8 +94,10 @@ takes snapshots pinned to exactly that block (multicall, in pages), and the batc
 is `synced`, `resyncing` (awaiting a new snapshot; a rollback below its admit block does this)
 or `stale` (the whole stream is behind or in recovery). Untracked registry pools have no status.
 Each step selects its pools again, but reads the registry only when the whitelist's tokens
-changed or a pool was added (`state/registry-pools.ts`, D52): the query reads every pool of the
-family. v4 and v3 plan their repairs on the held states themselves (`stream.states()`), not a copy.
+changed or a pool was added (`state/registry-pools.ts`, D52). The first read walks every pool of
+the family; after it a change reads what moved (D82): the pools of the tokens newly listed, through
+the token indexes, and the rows added since. A new token on more than 100,000 pools has the family
+walked again. v4 and v3 plan their repairs on the held states themselves (`stream.states()`), not a copy.
 Selection also offers the pools `TipPools` holds (`discovery/tip-pools.ts`, D53): created after
 discovery's pin, read at the head after each discovery run, kept in memory until discovery commits
 them, and offered no more once their block leaves the head journal. A new pool between listed tokens
@@ -253,7 +255,11 @@ tracking rule would admit with a target and one with a hub (D59), so its routes'
 a connector never makes another, and nothing about depth or trust is judged. They are worked out
 from the registry alone, with no request: after the other lists before the first step, then every
 10 minutes. Each refresh holds the runner for about a second on ETH (1.1 s on the laptop,
-2026-12-09: 2,539 connectors, 60,497 pools tracked with them against 42,156 without). A connector
+2026-12-09: 2,539 connectors, 60,497 pools tracked with them against 42,156 without). On a chain
+that sets `connectorMaxPoolsPerToken` (Base: 100,000, D81) a token on more pools than that is not
+searched and never becomes a connector; the source names those it left out. That cap does not make
+Base's search short: on its 13 GB registry a list of 600 tokens picked by pool count took one to two
+minutes on a laptop, for a reason not yet found (D81). A connector
 whose target leaves goes after both grace periods, up to 48 hours. The connectors probe
 (`tools/connectors-probe/`, D58) measures how deep their routes are at one block; it reads untracked
 pools live, paced, and saves as it goes.

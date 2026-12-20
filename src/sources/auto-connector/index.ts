@@ -21,6 +21,7 @@ export class AutoConnectorSource implements TokenSource {
   private readonly config: ChainConfig;
   private readonly listed: WhitelistConfig;
   private readonly bans: Pick<BanList, "pools"> | undefined;
+  private unsearched = "";
 
   constructor(db: TrackerDb, config: ChainConfig, listed: WhitelistConfig, bans?: Pick<BanList, "pools">) {
     this.db = db;
@@ -31,7 +32,13 @@ export class AutoConnectorSource implements TokenSource {
 
   async fetch(): Promise<TokenEntry[]> {
     const whitelist = createWhitelistManager({ db: this.db, config: this.listed, sources: [] }).effective();
-    const { connectors } = connectorLinks(this.db, this.config, whitelist, this.bans);
+    const { connectors, unsearched } = connectorLinks(this.db, this.config, whitelist, this.bans);
+    const left = unsearched.toSorted().join(", ");
+    // said when the set changes, not at each refresh
+    if (left !== this.unsearched) {
+      console.warn(`[whitelist] connectors: ${unsearched.length} tokens on more than ${this.config.connectorMaxPoolsPerToken} pools are not searched${left && `: ${left}`}`);
+    }
+    this.unsearched = left;
     return [...connectors].map((address) => ({ chain: this.config.chain, address, role: "connector" }));
   }
 }

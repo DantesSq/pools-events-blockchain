@@ -42,6 +42,14 @@ describe("POLYGON's contracts", () => {
     expect(POLYGON.rpcs.some((rpc) => rpc.url.includes("blockmachine"))).toBe(false);
   });
 
+  it("has two operators that serve a reorg window in one read", () => {
+    const { blockTimeMs, reorgDepth, rpcs } = POLYGON;
+    // TipRead's widest read: the window, its two ends, and the blocks of the 5 s and 2 s it allows a head to age
+    const window = reorgDepth + 2 + Math.ceil(5_000 / blockTimeMs) + Math.ceil(2_000 / blockTimeMs);
+    const wide = rpcs.filter(({ roles, measured }) => roles.includes("block-logs") && measured.maxLogsRangeByDenseTopic >= window);
+    expect(wide.map(({ url }) => new URL(url).host)).toEqual(["rpc-mainnet.matic.quiknode.pro", "poly.api.pocket.network"]);
+  });
+
   it("derive the WPOL/USDC.e pair each v2 factory's getPair returned at block 99,372,694", () => {
     const pair = (protocol: string) => {
       const venue = resolveV2Venue(protocol, "POLYGON");

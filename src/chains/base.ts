@@ -191,4 +191,10 @@ export const BASE: ChainConfig = {
 
   // One minute, well inside the gap threshold.
   checkpointIntervalBlocks: 300,
+
+  // The user's number to begin with (2026-12-20). In the registry of that day it leaves out five
+  // tokens: WETH (7,977,192 pools), USDC (4,362,900), 0x1111111111166b7fe7bd91427724b487980afc69
+  // (1,384,989), the native coin (326,194) and 0x000000000d564d5be76f7f0d28fe52605afc7cf8
+  // (157,935); the next has 48,145.
+  connectorMaxPoolsPerToken: 100_000,
 };

@@ -10,13 +10,13 @@ import type { ChainConfig } from "./types";
  * decided the live settings: head sockets, the read pace, the tip's range and the two limits above.
  *
  * `measured` blocks are PROBE OUTPUT (`bun --no-env-file src/tools/rpc-probe.ts ARBITRUM --per-minute=40`,
- * 2026-12-20 at head 535,112,618, nodies at 535,121,926, from a laptop) — re-run it, do not hand-edit. Its address ladder
+ * 2026-12-20 at head 535,112,618, nodies at 535,121,926, sentio at 535,132,158, from a laptop) — re-run it, do not hand-edit. Its address ladder
  * found no log to count: the probe's factory, Uniswap v2's, created no pair in those 10,000 blocks.
  * `roles` are the decision taken from those measurements and from the VPS's runs of the same day;
  * array order is preference for every role.
  *
  * `archive` HERE MEANS STATE FROM NITRO'S FIRST BLOCK (`stateHistoryFromBlock`, D80), not from block
- * 1, which no node serves. nodies was probed with that test. arb1, fastnode and drpc were probed
+ * 1, which no node serves. nodies and sentio were probed with that test. arb1, fastnode and drpc were probed
  * before it existed, with the test at block 1; direct reads of the same day show all three refuse
  * state at block 534,951,823, some 160,000 blocks back, so their `archive: false` stands.
  *
@@ -48,10 +48,12 @@ export const ARBITRUM: ChainConfig = {
       },
     },
     {
-      // Second for ranges only: 3,569 of 3,579 answered in the VPS's recount. It takes no batch,
-      // refused a 100-call multicall as too large and had no state 1,000 blocks back.
+      // Second for ranges: 3,569 of 3,579 answered in the VPS's recount. `block-logs` so that a
+      // reorg window does not rest on arb1 alone, as drpc's 100 blocks cannot hold one: 1,310
+      // blocks of every family's events came in one read on 2026-12-20 (978 logs, 0.87 MB). It
+      // takes no batch, refused a 100-call multicall as too large and had no state 1,000 blocks back.
       url: "https://public-arb-mainnet.fastnode.io",
-      roles: ["logs"],
+      roles: ["logs", "block-logs"],
       maxRequestsPerSecond: 1,
       measured: {
         probedAt: "2026-12-20",
@@ -66,9 +68,9 @@ export const ARBITRUM: ChainConfig = {
       },
     },
     {
-      // The one endpoint here with old state, so every pair count at a past block is read from
-      // it. No `logs`: its plan serves 50 blocks a range. 1 a second is a guess, not a measured
-      // limit; an import asks it for about a dozen reads.
+      // First of the two with old state, which every pair count at a past block is read from,
+      // head discovery's included. No `logs`: its plan serves 50 blocks a range. 1 a second is a
+      // guess, not a measured limit; an import asks it for about a dozen reads.
       url: "https://arbitrum-one-public.nodies.app",
       roles: ["state"],
       maxRequestsPerSecond: 1,
@@ -81,6 +83,25 @@ export const ARBITRUM: ChainConfig = {
         maxLogsRangeByAddress: 50,
         maxLogsRangeBySparseTopic: 50,
         maxLogsRangeByDenseTopic: 50,
+        maxMulticallCalls: 8000,
+      },
+    },
+    {
+      // Second with old state, so that those counts do not rest on nodies alone. No `logs`: the
+      // probe's 500-block ranges got HTTP 429. 1 a second is a guess. UNKNOWN: Base asks this
+      // operator from the same VPS, and whether its limit is counted per IP across chains.
+      url: "https://arbitrum-one.rpc.sentio.xyz",
+      roles: ["state"],
+      maxRequestsPerSecond: 1,
+      measured: {
+        probedAt: "2026-12-20",
+        supportsBatch: true,
+        archive: true,
+        recentState: true,
+        supportsLogsByBlockHash: true,
+        maxLogsRangeByAddress: 100,
+        maxLogsRangeBySparseTopic: 100,
+        maxLogsRangeByDenseTopic: 100,
         maxMulticallCalls: 8000,
       },
     },
