@@ -45,7 +45,7 @@ export const ARBITRUM: ChainConfig = {
         maxLogsRangeByAddress: 10000,
         maxLogsRangeBySparseTopic: 10000,
         maxLogsRangeByDenseTopic: 10000,
-        maxMulticallCalls: 8000,
+        maxMulticallCalls: 2000,
       },
     },
     {
@@ -84,7 +84,7 @@ export const ARBITRUM: ChainConfig = {
         maxLogsRangeByAddress: 50,
         maxLogsRangeBySparseTopic: 50,
         maxLogsRangeByDenseTopic: 50,
-        maxMulticallCalls: 8000,
+        maxMulticallCalls: 500,
       },
     },
     {
@@ -103,7 +103,7 @@ export const ARBITRUM: ChainConfig = {
         maxLogsRangeByAddress: 100,
         maxLogsRangeBySparseTopic: 100,
         maxLogsRangeByDenseTopic: 100,
-        maxMulticallCalls: 8000,
+        maxMulticallCalls: 500,
       },
     },
     {
@@ -120,7 +120,7 @@ export const ARBITRUM: ChainConfig = {
         maxLogsRangeByAddress: 100,
         maxLogsRangeBySparseTopic: 100,
         maxLogsRangeByDenseTopic: 100,
-        maxMulticallCalls: 8000,
+        maxMulticallCalls: 500,
       },
     },
   ],
