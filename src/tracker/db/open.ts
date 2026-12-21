@@ -41,3 +41,20 @@ export function openTrackerDb(path: string, options: OpenOptions = {}): TrackerD
   }
   return db;
 }
+
+/**
+ * For a writer handle. On Bun 1.3.14 `close()` alone leaves the WAL beside the file once a handle
+ * has run 20 or more distinct `query` texts (measured 2026-12-21; Base's tracker kept 19 MB of it),
+ * so the WAL is moved into the file first. It always closes: a WAL left behind is replayed by the
+ * next open, so a checkpoint that fails or meets a reader is only told.
+ */
+export function closeTrackerDb(db: TrackerDb, log: Pick<Console, "warn"> = console): void {
+  try {
+    const { busy } = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number };
+    if (busy) log.warn(`[db] ${db.filename}: a reader holds the WAL, so it stays beside the file until the next open`);
+  } catch (error) {
+    log.warn(`[db] ${db.filename}: WAL not moved into the file, the next open replays it: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    db.close();
+  }
+}

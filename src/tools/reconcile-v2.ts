@@ -1,6 +1,6 @@
 import { getChainConfig } from "@/chains";
 import { migrateWithConsent } from "@/tracker/db/migrate";
-import { openTrackerDb } from "@/tracker/db/open";
+import { closeTrackerDb, openTrackerDb } from "@/tracker/db/open";
 import { registryDbPath } from "@/tracker/db/paths";
 import { WriterLock } from "@/tracker/db/writer-lock";
 import { getCoverage } from "@/tracker/db/repositories/coverage";
@@ -89,6 +89,6 @@ for (const step of steps) {
 const after = await deficitAt(upTo);
 console.log(`\ndeficit after: ${after} → ${after === 0n ? "COMPLETE" : "STILL SHORT"}`);
 console.log(`factory count = ${await factoryCountAt(upTo)}, registry = ${countPools(db, target, upTo)}`);
-db.close();
+closeTrackerDb(db);
 writerLock.release();
 process.exit(after === 0n ? 0 : 2);

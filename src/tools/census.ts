@@ -7,7 +7,7 @@ import { migrateWithConsent } from "@/tracker/db/migrate";
 import { CENSUS_INIT } from "@/tracker/db/migrations/census/001-init";
 import { CENSUS_V4 } from "@/tracker/db/migrations/census/002-v4-pools";
 import { CENSUS_V2_MIGRATIONS } from "@/tracker/db/migrations/census/003-creation-position";
-import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
+import { closeTrackerDb, openTrackerDb, type TrackerDb } from "@/tracker/db/open";
 import { countUndatedCensusPools } from "@/tracker/db/repositories/census";
 import { getCoverage, resetCoverage } from "@/tracker/db/repositories/coverage";
 import { getCursor } from "@/tracker/db/repositories/cursors";
@@ -157,7 +157,7 @@ async function main(args: string[]): Promise<number> {
       }, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
       console.log(`[census] ${sent} RPC requests; report: ${reportPath}`);
     } finally {
-      db?.close();
+      if (db) closeTrackerDb(db);
       process.off("SIGINT", onInterrupt);
       process.off("SIGTERM", onTerminate);
     }

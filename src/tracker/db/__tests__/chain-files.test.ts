@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -69,5 +69,18 @@ describe("a chain's files", () => {
     const files = new ChainFiles(APART, { migrate: true });
     expect(applied(files.registry)).toBe(MIGRATIONS.length);
     files.close();
+  });
+
+  it("closes both files and lets go of both locks when the WAL cannot be moved into the file, and says so", () => {
+    registryFile();
+    const files = new ChainFiles(APART, { migrate: false });
+    spyOn(files.tracker, "query").mockImplementationOnce(() => { throw new Error("disk I/O error"); });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(() => files.close()).not.toThrow();
+      expect(warn.mock.calls.map(([message]) => message)).toEqual([expect.stringContaining("data/BASE.db: WAL not moved into the file")]);
+    } finally { warn.mockRestore(); }
+    expect(() => files.tracker.query("SELECT 1").get()).toThrow();
+    new ChainFiles(APART, { migrate: false }).close();
   });
 });

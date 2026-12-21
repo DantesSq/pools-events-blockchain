@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import type { ChainConfig } from "@/chains/types";
 import { migrateWithConsent } from "./migrate";
-import { openTrackerDb, type TrackerDb } from "./open";
+import { closeTrackerDb, openTrackerDb, type TrackerDb } from "./open";
 import { registryDbPath, trackerDbPath } from "./paths";
 import { WriterLock } from "./writer-lock";
 
@@ -32,7 +32,7 @@ export class ChainFiles {
   }
 
   close(): void {
-    for (const handle of this.handles.splice(0)) handle.close();
+    for (const handle of this.handles.splice(0)) closeTrackerDb(handle);
     for (const lock of this.locks.splice(0)) lock.release();
   }
 

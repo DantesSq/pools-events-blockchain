@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openTrackerDb } from "./open";
+import { closeTrackerDb, openTrackerDb } from "./open";
 import { migrate, migrateWithConsent, MIGRATIONS } from "./migrate";
 import { getCoverage, recordCoverage } from "./repositories/coverage";
 
@@ -49,6 +49,42 @@ describe("openTrackerDb", () => {
 
     reader.close();
     writer.close();
+  });
+});
+
+describe("closeTrackerDb", () => {
+  it("leaves the WAL empty and its rows in the file, after more distinct queries than Bun keeps prepared", () => {
+    const path = freshPath();
+    const db = openTrackerDb(path);
+    db.exec("CREATE TABLE t (n INTEGER)");
+    db.transaction(() => { for (let n = 0; n < 100; n++) db.query("INSERT INTO t VALUES (?)").run(n); })();
+    for (let n = 0; n < 40; n++) db.query(`SELECT count(*) + ${n} AS c FROM t`).get();
+    const warned: unknown[] = [];
+    closeTrackerDb(db, { warn: (message: unknown) => { warned.push(message); } });
+
+    expect(warned).toEqual([]);
+    expect(existsSync(`${path}-wal`) ? statSync(`${path}-wal`).size : 0).toBe(0);
+    // immutable: the file alone, as if no WAL were beside it
+    const file = openTrackerDb(`file:${path}?immutable=1`, { readonly: true });
+    expect(file.query("SELECT count(*) AS c FROM t").get()).toEqual({ c: 100 });
+    file.close();
+  });
+
+  it("tells of a reader that holds the WAL, and closes all the same", () => {
+    const path = freshPath();
+    const db = openTrackerDb(path, { busyTimeoutMs: 50 });
+    db.exec("CREATE TABLE t (n INTEGER)");
+    const reader = openTrackerDb(path, { readonly: true });
+    reader.exec("BEGIN");
+    reader.query("SELECT count(*) FROM t").get();
+    db.query("INSERT INTO t VALUES (?)").run(1);
+    const warned: unknown[] = [];
+    closeTrackerDb(db, { warn: (message: unknown) => { warned.push(message); } });
+
+    expect(warned).toEqual([expect.stringContaining("a reader holds the WAL")]);
+    expect(() => db.query("SELECT 1").get()).toThrow();
+    reader.exec("COMMIT");
+    reader.close();
   });
 });
 

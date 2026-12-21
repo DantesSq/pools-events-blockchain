@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { getChainConfig } from "@/chains";
 import { migrateWithConsent } from "@/tracker/db/migrate";
-import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
+import { closeTrackerDb, openTrackerDb, type TrackerDb } from "@/tracker/db/open";
 import { registryDbPath } from "@/tracker/db/paths";
 import { WriterLock } from "@/tracker/db/writer-lock";
 import { getCoverage } from "@/tracker/db/repositories/coverage";
@@ -290,7 +290,7 @@ async function main(args: string[]): Promise<number> {
       }, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
       console.log(`[discovery] ${sent} requests; report: ${reportPath}`);
     } finally {
-      db?.close();
+      if (db) closeTrackerDb(db);
       scan?.close();
       writerLock?.release();
       process.off("SIGINT", onInterrupt);

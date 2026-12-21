@@ -27,15 +27,16 @@ import type { ChainConfig } from "./types";
  *  - mainnet.base.org is first for headers: in the soak it served 368 of them and 535 multicalls
  *    with one timeout and no refusal. It refuses every log read ("-32011 request limit reached")
  *    and serves state, old blocks included. State reads take turns between it and sentio.
- *  - Pocket is second for headers and first for catch-up ranges. Its headers show 60 requests a
- *    minute; 75 of 162 range reads failed, 68 of them because some of its servers want an address in
- *    the filter; it lacked the newest block in 38 of 452 header requests; one multicall came back
- *    with every call failed, so no `state`. In the soak 98 of its 232 answers were empty.
- *  - tenderly answered HTTP 429 to all 32 requests of the soak, as ETH's did on the VPS
- *    (2026-12-16): the IP is refused. It stays last for catch-up ranges, which it serves 10,000
- *    blocks at a time from elsewhere, and does nothing else.
- *  - NOT USED: publicnode (ETH's first head source, on the same IP, and one block a read without an
- *    address), blastapi (deprecated), 1rpc (200 requests a day), drpc and meowrpc (September's list).
+ *  - Pocket is second for headers and the only endpoint for catch-up ranges. Its headers show 60
+ *    requests a minute; 75 of 162 range reads failed, 68 of them because some of its servers want an
+ *    address in the filter; it lacked the newest block in 38 of 452 header requests; one multicall
+ *    came back with every call failed, so no `state`. In the soak 98 of its 232 answers were empty.
+ *    ALONE IN `logs`: an empty answer to a catch-up or a gap's replay fails that cycle, and the next
+ *    tries again (once in the 30-minute proof of 2026-12-21, at the start's replay).
+ *  - NOT USED: tenderly (HTTP 429 to every request from the VPS: 32 of 32 in the soak, 6 of 6 in the
+ *    proof, as ETH's on 2026-12-16), publicnode (ETH's first head source, on the same IP, and one
+ *    block a read without an address), blastapi (deprecated), 1rpc (200 requests a day), drpc and
+ *    meowrpc (September's list).
  *
  * REORG MODEL, stated because an L2 does not match `reorgDepth`'s assumption: BASE's unsafe head
  * is a sequencer output and can be replaced until its batch is final on Ethereum, which is ~15
@@ -105,23 +106,6 @@ export const BASE: ChainConfig = {
       url: "https://base.api.pocket.network",
       roles: ["head", "logs", "block-logs"],
       maxRequestsPerSecond: 0.8,
-      measured: {
-        probedAt: "2026-12-18",
-        supportsBatch: true,
-        archive: true,
-        recentState: true,
-        supportsLogsByBlockHash: true,
-        maxLogsRangeByAddress: 10_000,
-        maxLogsRangeBySparseTopic: 10_000,
-        maxLogsRangeByDenseTopic: 10_000,
-        maxMulticallCalls: 8_000,
-      },
-    },
-    {
-      // the host of its socket too, should that be added: the host tells the operator
-      url: "https://gateway.tenderly.co/public/base",
-      roles: ["logs"],
-      maxRequestsPerSecond: 3,
       measured: {
         probedAt: "2026-12-18",
         supportsBatch: true,
