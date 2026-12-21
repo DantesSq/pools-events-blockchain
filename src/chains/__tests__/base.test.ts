@@ -9,6 +9,7 @@ import { resolveV3Venue, v3VenueBySourceId } from "@/pools/v3/protocols/registry
 import { PANCAKESWAP_V3_ETH } from "@/pools/v3/protocols/pancakeswap/chains/ethereum";
 import { resolveV4Venue } from "@/pools/v4/protocols/registry";
 import { createManualSource, manualTokenFile } from "@/sources/manual";
+import { registryDbPath, trackerDbPath } from "@/tracker/db/paths";
 import { discoveryDeployments } from "@/tracker/discovery/targets";
 import { stateStreamScopes } from "@/tracker/runner/state-families";
 import { tipEvents } from "@/tracker/runner/tip-events";
@@ -38,6 +39,12 @@ describe("BASE's block settings", () => {
   it("replay v4 only as far back as blockmachine serves logs without a key", () => {
     expect(BASE.v4ReplayLimitBlocks).toBeLessThan(10_000);
     expect(BASE.stateGapThresholdBlocks).toBeLessThan(BASE.v4ReplayLimitBlocks!);
+  });
+
+  it("keep the registry in a file of its own beside the tracker's, alone among the chains (D82)", () => {
+    expect(trackerDbPath(BASE.chain)).toBe("data/BASE.db");
+    expect(registryDbPath(BASE)).toBe("data/BASE.registry.db");
+    expect(Object.values(CHAINS).filter((config) => config.separateRegistry).map(({ chain }) => chain)).toEqual(["BASE"]);
   });
 });
 

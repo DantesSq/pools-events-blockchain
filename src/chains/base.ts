@@ -197,4 +197,7 @@ export const BASE: ChainConfig = {
   // (1,384,989), the native coin (326,194) and 0x000000000d564d5be76f7f0d28fe52605afc7cf8
   // (157,935); the next has 48,145.
   connectorMaxPoolsPerToken: 100_000,
+
+  // 20.7M pools in a 13.2 GB file (2026-12-20), which a start would otherwise walk for 31 s (D82).
+  separateRegistry: true,
 };
