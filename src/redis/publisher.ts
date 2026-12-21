@@ -18,7 +18,7 @@ import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
 import type { NormalizedChain } from "@/types/chains";
 import { PublishConnection, SupersededError } from "./connection";
 import { CONTRACT_VERSION, type StreamId, type WireHead, type WireListedToken, type WirePool, type WireToken } from "./contract";
-import { PublishedPools } from "./published-pools";
+import { PublishedPools, type LeftOut } from "./published-pools";
 import { listedTokens, solidlyRecord, ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
 
 /** between a failure and the next try: a Redis that hangs must not cost every step its timeout */
@@ -108,7 +108,7 @@ export class RedisPublisher {
     const table = this.writtenTable;
     return {
       epoch: this.connection?.epoch, failures: this.failures, superseded: this.superseded,
-      streams: [...this.streams].map(([stream, { pools, block }]) => ({ stream, pools: pools.size, block: block?.number })),
+      streams: [...this.streams].map(([stream, { pools, block }]) => ({ stream, pools: pools.size, block: block?.number, leftOut: pools.leftOutCounts() })),
       tokens: table && { rev: table.rev, count: table.count },
     };
   }
@@ -173,7 +173,8 @@ export class RedisPublisher {
     for (const poolId of changed) {
       const state = states.get(poolId)! as State;
       const terms = termsOf?.(poolId);
-      const made = usable.has(poolId) ? this.recordOf(id, poolId, state, output, encode, terms) : "unpriceable";
+      const made = usable.has(poolId) ? this.recordOf(id, poolId, state, output, encode, terms)
+        : statuses.get(poolId) === "synced" ? "unpriceable" : "resyncing";
       if (typeof made !== "string") records.push(made);
       else if (pools.has(poolId)) removed.push(poolId);
       pools.look(poolId, { state, status: statuses.get(poolId), terms }, typeof made === "string" ? made : "published");
@@ -207,15 +208,15 @@ export class RedisPublisher {
     this.writtenTable = { epoch: connection.epoch, rev, json: held.json, count: held.tokens.length };
   }
 
-  private recordOf<State, Terms>(id: StreamId, poolId: PoolId, state: State, output: StreamOutput, encode: Encode<State, Terms>, terms: Terms | undefined): WirePool | "unpriceable" | "waiting" {
+  private recordOf<State, Terms>(id: StreamId, poolId: PoolId, state: State, output: StreamOutput, encode: Encode<State, Terms>, terms: Terms | undefined): WirePool | Extract<LeftOut, "noFacts" | "noDecimals" | "incomplete"> {
     const pool = output.registry.get(poolId);
     // a new pool restored from a checkpoint before the tip is read again: no state change may announce it later
-    if (!pool) return "waiting";
+    if (!pool) return "noFacts";
     const token0 = this.tokenOf(pool.token0);
     const token1 = this.tokenOf(pool.token1);
-    if (!token0 || !token1) return "waiting";
+    if (!token0 || !token1) return "noDecimals";
     const facts = { chain: this.options.chain, stream: id, id: poolId, protocol: pool.protocol, source: pool.sourceAddress, token0, token1 };
-    return encode(facts, state, pool, terms) ?? "unpriceable";
+    return encode(facts, state, pool, terms) ?? "incomplete";
   }
 
   private tokenOf(address: Address): WireToken | undefined {

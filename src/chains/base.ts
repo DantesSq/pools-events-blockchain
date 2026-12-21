@@ -13,27 +13,27 @@ import type { ChainConfig } from "./types";
  * those measurements and from the two-hour runs of 2026-12-17; array order is preference for
  * every role.
  *
- * Why the roles look the way they do:
+ * Why the roles look the way they do, with the VPS's two-hour soak of 2026-12-21 (0 failed cycles):
  *  - sentio is first for the tip: 3,525 reads in two hours, one every 2 s, none refused; the first
  *    hour's were compared with a settled re-read, and no log of 236,657 was missing. It serves 100
  *    blocks a read and answers a longer one with HTTP 429,
  *    which the pool would take for a rate limit: so it has no `logs`, and the tip read asks no
- *    endpoint for more than it measured. It publishes no limits; a whole day is not tested.
+ *    endpoint for more than it measured. It publishes no limits; a whole day is not tested. In the
+ *    soak it took 3,747 requests with 2 timeouts.
  *  - blockmachine is second for the tip and the first that serves a whole reorg window in one read.
  *    It allows 60 requests a minute per IP for all chains together, of which ETH takes about 10:
  *    hence its pace, and no other role. It serves the last 10,000 blocks only, so never `logs`:
  *    every page of an older catch-up would ask it first and be refused.
- *  - tenderly is first for headers (it had the block in 467 of 467 requests) and for catch-up
- *    ranges. It allows 1 GB of answers a day per IP, and the tip's logs alone are 3 to 4 GB: third
- *    for the tip. Its pace comes from its docs (20 units a second, 4 for an `eth_call`), not from a
- *    measurement, and ETH's tenderly answered 429 on the VPS within two blocks (2026-12-16): to be
- *    checked from the VPS before Base runs there.
- *  - Pocket is last for all it does. Its headers show 60 requests a minute; 75 of 162 range reads
- *    failed, 68 of them because some of its servers want an address in the filter; it lacked the
- *    newest block in 38 of 452 header requests; one multicall came back with every call failed, so
- *    no `state`.
- *  - mainnet.base.org refuses every log read ("-32011 request limit reached") and serves state,
- *    old blocks included.
+ *  - mainnet.base.org is first for headers: in the soak it served 368 of them and 535 multicalls
+ *    with one timeout and no refusal. It refuses every log read ("-32011 request limit reached")
+ *    and serves state, old blocks included. State reads take turns between it and sentio.
+ *  - Pocket is second for headers and first for catch-up ranges. Its headers show 60 requests a
+ *    minute; 75 of 162 range reads failed, 68 of them because some of its servers want an address in
+ *    the filter; it lacked the newest block in 38 of 452 header requests; one multicall came back
+ *    with every call failed, so no `state`. In the soak 98 of its 232 answers were empty.
+ *  - tenderly answered HTTP 429 to all 32 requests of the soak, as ETH's did on the VPS
+ *    (2026-12-16): the IP is refused. It stays last for catch-up ranges, which it serves 10,000
+ *    blocks at a time from elsewhere, and does nothing else.
  *  - NOT USED: publicnode (ETH's first head source, on the same IP, and one block a read without an
  *    address), blastapi (deprecated), 1rpc (200 requests a day), drpc and meowrpc (September's list).
  *
@@ -60,6 +60,9 @@ export const BASE: ChainConfig = {
         maxLogsRangeByAddress: 100,
         maxLogsRangeBySparseTopic: 100,
         maxLogsRangeByDenseTopic: 100,
+        // HAND-SET, NOT PROBE OUTPUT: it caps a call at 10M gas, so on the VPS (2026-12-21) 8,000,
+        // 4,000 and 2,000 `getReserves` were refused with "out of gas"; it serves about 1,190 of
+        // those, 750 v4 `getTickInfo` or 600 v3 `ticks` at once.
         maxMulticallCalls: 500,
       },
     },
@@ -80,20 +83,22 @@ export const BASE: ChainConfig = {
       },
     },
     {
-      // the host of its socket too, should that be added: the host tells the operator
-      url: "https://gateway.tenderly.co/public/base",
-      roles: ["head", "logs", "block-logs", "state"],
-      maxRequestsPerSecond: 3,
+      url: "https://mainnet.base.org",
+      roles: ["state", "head"],
       measured: {
         probedAt: "2026-12-18",
         supportsBatch: true,
         archive: true,
         recentState: true,
-        supportsLogsByBlockHash: true,
-        maxLogsRangeByAddress: 10_000,
-        maxLogsRangeBySparseTopic: 10_000,
-        maxLogsRangeByDenseTopic: 10_000,
-        maxMulticallCalls: 8_000,
+        supportsLogsByBlockHash: false,
+        maxLogsRangeByAddress: 0,
+        maxLogsRangeBySparseTopic: 0,
+        maxLogsRangeByDenseTopic: 0,
+        // HAND-SET, NOT PROBE OUTPUT: on the VPS (2026-12-21) it served 8,000 calls of each read,
+        // but 8,000 v3 `ticks` took 6.4 s, past the pool's 5 s request deadline, and v4
+        // `getTickInfo` 4.8 s, just under it; a timeout benches it for headers too. 4,000
+        // `getReserves` took 1.8 s.
+        maxMulticallCalls: 4_000,
       },
     },
     {
@@ -113,17 +118,19 @@ export const BASE: ChainConfig = {
       },
     },
     {
-      url: "https://mainnet.base.org",
-      roles: ["state", "head"],
+      // the host of its socket too, should that be added: the host tells the operator
+      url: "https://gateway.tenderly.co/public/base",
+      roles: ["logs"],
+      maxRequestsPerSecond: 3,
       measured: {
         probedAt: "2026-12-18",
         supportsBatch: true,
         archive: true,
         recentState: true,
-        supportsLogsByBlockHash: false,
-        maxLogsRangeByAddress: 0,
-        maxLogsRangeBySparseTopic: 0,
-        maxLogsRangeByDenseTopic: 0,
+        supportsLogsByBlockHash: true,
+        maxLogsRangeByAddress: 10_000,
+        maxLogsRangeBySparseTopic: 10_000,
+        maxLogsRangeByDenseTopic: 10_000,
         maxMulticallCalls: 8_000,
       },
     },
@@ -186,8 +193,10 @@ export const BASE: ChainConfig = {
   // ~1 day of blocks
   stateRetentionBlocks: 432_000,
 
-  // 5 minutes: a restart within it replays logs instead of reading every pool again.
-  stateGapThresholdBlocks: 1_500,
+  // 10 minutes: a restart within it replays logs instead of reading every pool again. At 5 minutes
+  // the VPS's first start (2026-12-21) left a 2,104-block gap after its 7-minute first cycle, and v2
+  // and v3 read every pool a second time.
+  stateGapThresholdBlocks: 3_000,
 
   // One minute, well inside the gap threshold.
   checkpointIntervalBlocks: 300,

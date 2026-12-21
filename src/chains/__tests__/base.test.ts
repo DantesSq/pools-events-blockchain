@@ -26,10 +26,20 @@ describe("BASE's block settings", () => {
     expect(BASE.pollIntervalMs / BASE.blockTimeMs).toBe(10);
     expect(BASE.reorgDepth * BASE.blockTimeMs).toBe(60_000);
     expect(BASE.stateRetentionBlocks * BASE.blockTimeMs).toBe(86_400_000);
-    expect(BASE.stateGapThresholdBlocks * BASE.blockTimeMs).toBe(300_000);
     expect(BASE.checkpointIntervalBlocks! * BASE.blockTimeMs).toBe(60_000);
     expect(BASE.checkpointIntervalBlocks!).toBeLessThan(BASE.stateGapThresholdBlocks);
     expect(BASE.discoveryMaxLagBlocks).toBe(100_000);
+  });
+
+  it("let v2 and v3 replay a gap longer than the VPS's 7-minute first cycle (2,104 blocks), not read every pool again", () => {
+    expect(BASE.stateGapThresholdBlocks * BASE.blockTimeMs).toBe(600_000);
+    expect(BASE.stateGapThresholdBlocks).toBeGreaterThan(2_104);
+  });
+
+  it("page state reads by what fits the pool's 5 s request deadline: sentio's 10M gas cap, mainnet.base.org's 6.4 s for 8,000 v3 `ticks`", () => {
+    const calls = (host: string) => BASE.rpcs.find(({ url }) => new URL(url).host === host)!.measured.maxMulticallCalls;
+    expect(calls("base.rpc.sentio.xyz")).toBe(500);
+    expect(calls("mainnet.base.org")).toBe(4_000);
   });
 
   it.each(Object.values(CHAINS).map((config) => [config.chain, config] as const))("keep discovery's pin on %s inside the head journal", (_chain, config) => {

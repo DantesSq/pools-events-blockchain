@@ -83,7 +83,8 @@ export type RefreshOutcome =
   | { status: "empty" }
   | { status: "malformed"; reason: string }
   | { status: "held"; removing: number; of: number }
-  | { status: "disabled" };
+  | { status: "disabled" }
+  | { status: "stopped" };
 
 export interface WhitelistManagerOptions {
   db: TrackerDb;
@@ -100,6 +101,7 @@ export interface WhitelistManager {
   onChanged(listener: (change: WhitelistChange) => void): () => void;
   /** background refresh of every enabled source on its own `refreshMs`. Boot never awaits this. */
   start(): void;
+  /** for good: a refresh still waiting on its source then applies nothing, as the database may be closed by the time it answers */
   stop(): void;
 }
 
@@ -164,6 +166,7 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
   const listeners = new Set<(change: WhitelistChange) => void>();
   const timers: ReturnType<typeof setInterval>[] = [];
   const inFlight = new Set<string>();
+  let stopped = false;
 
   const isEnabled = (sourceId: string) => config.sources[sourceId]?.enabled === true;
 
@@ -217,9 +220,11 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
     try {
       payload = await source.fetch(config.chain);
     } catch (error) {
+      if (stopped) return { status: "stopped" };
       log.warn(`[whitelist] ${sourceId}: refresh failed, keeping the last known good set`, error);
       return { status: "failed", error };
     }
+    if (stopped) return { status: "stopped" };
 
     const normalized = normalize(payload, config.chain, sourceId);
     if ("reason" in normalized) {
@@ -299,6 +304,7 @@ export function createWhitelistManager(options: WhitelistManagerOptions): Whitel
       }
     },
     stop() {
+      stopped = true;
       for (const timer of timers.splice(0)) clearInterval(timer);
     },
   };

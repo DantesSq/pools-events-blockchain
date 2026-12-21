@@ -323,6 +323,31 @@ maybe("Redis publisher", () => {
     expect(await redis.pools("ETH", "v2")).toEqual([A.poolId]);
   });
 
+  it("counts the pools it leaves out by the first reason that stops each, which with those it publishes add up to the stream's pools", async () => {
+    const aerodrome = v2Pair(USDC!, token(7), "aerodrome");
+    const late = v2Pair(WETH!, token(6));
+    const known = new Map([...allTokens].filter(([address]) => address !== token(6)));
+    const fees = new Map<PoolId, FactoryFee>();
+    const p = publisher([A, B, C, aerodrome, late], { tokens: known });
+    const stream = v2Stream([
+      [A.poolId, reserves(10n)], [B.poolId, reserves(20n)], [C.poolId, reserves(0n)],
+      [aerodrome.poolId, reserves(30n)], [late.poolId, reserves(40n)], [toHex(0xdead, { size: 20 }), reserves(50n)],
+    ]);
+    stream.markResyncing([B.poolId]);
+    await p.publishV2(stream, timed(9), fees);
+    const [first] = p.status().streams;
+    expect(first).toEqual({ stream: "v2", pools: 1, block: 9n, leftOut: { resyncing: 1, unpriceable: 1, noFacts: 1, noDecimals: 1, incomplete: 1 } });
+    expect(first!.pools + Object.values(first!.leftOut).reduce((sum, count) => sum + count, 0)).toBe(stream.statuses().size);
+
+    known.set(token(6), metadata(18, "LATE"));
+    stream.admit([[B.poolId, reserves(21n)]], chain[9]!);
+    stream.evict([C.poolId]);
+    await p.publishV2(stream, timed(9), fees);
+    const [second] = p.status().streams;
+    expect(second).toEqual({ stream: "v2", pools: 3, block: 9n, leftOut: { resyncing: 0, unpriceable: 0, noFacts: 1, noDecimals: 0, incomplete: 1 } });
+    expect(second!.pools + Object.values(second!.leftOut).reduce((sum, count) => sum + count, 0)).toBe(stream.statuses().size);
+  });
+
   it("takes a pool's facts from the tip until the registry holds it, and keeps them once the tip lets it go", async () => {
     const held: RegistryRecord[] = [B];
     const p = publisher([A], { tip: { pools: (family) => held.filter((record) => record.family === family) } });

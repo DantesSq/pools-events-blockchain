@@ -26,11 +26,11 @@ describe("endpoint roles", () => {
     expect(hosts(ETHEREUM, "state")).toEqual(["rpc.mevblocker.io", "eth-mainnet.public.blastapi.io", "eth.drpc.org"]);
   });
 
-  it("asks BASE's endpoints as its probe and two-hour runs decided (D69)", () => {
-    expect(hosts(BASE, "block-logs")).toEqual(["base.rpc.sentio.xyz", "rpc-base.blockmachine.io", "gateway.tenderly.co", "base.api.pocket.network"]);
-    expect(hosts(BASE, "logs")).toEqual(["gateway.tenderly.co", "base.api.pocket.network"]);
-    expect(hosts(BASE, "head")).toEqual(["gateway.tenderly.co", "base.api.pocket.network", "mainnet.base.org"]);
-    expect(hosts(BASE, "state")).toEqual(["base.rpc.sentio.xyz", "gateway.tenderly.co", "mainnet.base.org"]);
+  it("asks BASE's endpoints as its probe, two-hour runs (D69) and the VPS soak of 2026-12-21 decided: tenderly, refused there, only last for catch-up ranges", () => {
+    expect(hosts(BASE, "block-logs")).toEqual(["base.rpc.sentio.xyz", "rpc-base.blockmachine.io", "base.api.pocket.network"]);
+    expect(hosts(BASE, "logs")).toEqual(["base.api.pocket.network", "gateway.tenderly.co"]);
+    expect(hosts(BASE, "head")).toEqual(["mainnet.base.org", "base.api.pocket.network"]);
+    expect(hosts(BASE, "state")).toEqual(["base.rpc.sentio.xyz", "mainnet.base.org"]);
   });
 
   it("keeps BASE inside the 60 requests a minute blockmachine and Pocket allow an IP, ETH's 10 at blockmachine counted", () => {

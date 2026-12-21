@@ -468,6 +468,59 @@ describe("whitelistChanged", () => {
   });
 });
 
+/** A source that answers when the test says, as a CEX list may come back after the tracker has stopped. */
+class HeldSource implements TokenSource {
+  readonly refreshMs = 60_000;
+  private settle?: { resolve: (entries: TokenEntry[]) => void; reject: (error: Error) => void };
+
+  constructor(readonly id: string) {}
+
+  fetch(): Promise<TokenEntry[]> {
+    return new Promise((resolve, reject) => { this.settle = { resolve, reject }; });
+  }
+
+  answer(...addresses: Address[]): void {
+    this.settle!.resolve(addresses.map((address): TokenEntry => ({ chain: "ETH", address, role: "target" })));
+  }
+
+  fail(): void {
+    this.settle!.reject(new Error("source is down"));
+  }
+}
+
+function stoppable() {
+  const db = openTrackerDb(":memory:");
+  migrate(db);
+  const source = new HeldSource("binance");
+  const logged: unknown[][] = [];
+  const config: WhitelistConfig = { chain: "ETH", wrappedNative: WRAPPED, gracePeriodMs: 24 * HOUR, massRemovalThreshold: 0.3, sources: { binance: { enabled: true } } };
+  const log = { info() {}, warn: (...args: unknown[]) => { logged.push(args); }, error: (...args: unknown[]) => { logged.push(args); } };
+  const manager = createWhitelistManager({ db, config, sources: [source], log });
+  return { db, source, logged, manager };
+}
+
+describe("stop", () => {
+  it("leaves a refresh under way nothing to apply when its source answers later: the tracker has closed the database by then", async () => {
+    const t = stoppable();
+    t.manager.start();
+    t.manager.stop();
+    t.db.close();
+    t.source.answer(A);
+    await Bun.sleep(0);
+    expect(t.logged).toEqual([]);
+  });
+
+  it("reports a refresh whose source fails after it as stopped, not failed, and logs nothing", async () => {
+    const t = stoppable();
+    const refreshed = t.manager.refresh("binance");
+    t.manager.stop();
+    t.db.close();
+    t.source.fail();
+    expect(await refreshed).toEqual({ status: "stopped" });
+    expect(t.logged).toEqual([]);
+  });
+});
+
 describe("the shipped ETH config", () => {
   it("loads through the real manual source: hubs, a target, and native ETH aliased from WETH", async () => {
     const db = openTrackerDb(":memory:");
