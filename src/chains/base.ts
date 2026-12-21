@@ -60,7 +60,7 @@ export const BASE: ChainConfig = {
         maxLogsRangeByAddress: 100,
         maxLogsRangeBySparseTopic: 100,
         maxLogsRangeByDenseTopic: 100,
-        maxMulticallCalls: 8_000,
+        maxMulticallCalls: 500,
       },
     },
     {
