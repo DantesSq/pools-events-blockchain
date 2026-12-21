@@ -1,6 +1,7 @@
 import { getChainConfig } from "@/chains";
 import { migrateWithConsent } from "@/tracker/db/migrate";
 import { openTrackerDb } from "@/tracker/db/open";
+import { registryDbPath } from "@/tracker/db/paths";
 import { WriterLock } from "@/tracker/db/writer-lock";
 import { getCoverage } from "@/tracker/db/repositories/coverage";
 import { getCursor } from "@/tracker/db/repositories/cursors";
@@ -35,7 +36,7 @@ const deployment = findDiscoveryDeployment(config.chain, "v2", protocolId);
 const { target } = deployment;
 const pool = createRpcPool({ config });
 
-const dbPath = `data/${config.chain}.db`;
+const dbPath = registryDbPath(config);
 const writerLock = new WriterLock(dbPath);
 const db = openTrackerDb(dbPath);
 migrateWithConsent(db, { allowed: false });

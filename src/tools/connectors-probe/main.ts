@@ -3,6 +3,7 @@ import { getChainConfig } from "@/chains";
 import type { ChainConfig } from "@/chains/types";
 import { BRIDGES_SOURCE_ID, CEX_SOURCE_ID } from "@/sources/types";
 import { openTrackerDb } from "@/tracker/db/open";
+import { registryDbPath, trackerDbPath } from "@/tracker/db/paths";
 import { listTokens } from "@/tracker/db/repositories/tokens";
 import type { BlockRef } from "@/tracker/discovery/types";
 import type { RpcPool } from "@/tracker/providers/pool";
@@ -47,16 +48,18 @@ async function main(args: string[]): Promise<number> {
   const config = getChainConfig(options.chain);
   const db = options.copy
     ? openTrackerDb(`file:${options.copy}?immutable=1`, { readonly: true })
-    : openTrackerDb(`data/${config.chain}.db`, { readonly: true });
+    : openTrackerDb(trackerDbPath(config.chain), { readonly: true });
+  // a copy is one file; on a chain with `separateRegistry` the pools are in the registry's (D82)
+  const registry = !options.copy && config.separateRegistry ? openTrackerDb(registryDbPath(config), { readonly: true }) : db;
   const runtime = createRunnerRuntime(pacedConfig(config, options.skip), options);
   try {
     // the tracker on the VPS runs with --cex-targets and --bridge-targets
     const whitelist = storedWhitelist(db, config, [CEX_SOURCE_ID, BRIDGES_SOURCE_ID]);
     const targets = [...whitelist.tokens.values()].filter(({ role, aliasOf }) => role === "target" && !aliasOf).map(({ address }) => address);
-    const candidates = findCandidates(db, config, whitelist);
+    const candidates = findCandidates(registry, config, whitelist);
     // final long before any run, so it is not checked against the chain
     const at = sharedCheckpointBlock(db, config);
-    const natives = nativeStablePools(db, config, whitelist);
+    const natives = nativeStablePools(registry, config, whitelist);
     const followed = checkpointPrices(db, config, [...natives, ...candidates.direct], at);
     const saved: Saved = options.save ? await loadSaved(options.save, at) : new Map();
     console.log(`[probe] ${targets.length} targets, ${candidates.connectors.size} candidates; ${natives.length + candidates.direct.length} followed pools from the checkpoint at ${at.number} (${followed.unread} not in it); ${saved.size} pools saved before; reading ${candidates.hubLinks.length} candidates' hub pools`);
@@ -76,10 +79,10 @@ async function main(args: string[]): Promise<number> {
     const prices = new Map([...followed.prices, ...first.prices, ...second.prices]);
     const direct = directDepths(candidates.direct, prices, whitelist, values);
     const routes = routeDepths(targetLinks, prices, whitelist, hubLinks);
-    const base = countSelectedPools(db, config, whitelist);
+    const base = countSelectedPools(registry, config, whitelist);
     const gates = FLOORS.flatMap((floorUsd) => PER_TARGET.map((perTarget) => ({ floorUsd, perTarget }))).map((gate) => {
       const outcome = applyGate(routes, direct, gate);
-      const counts = countSelectedPools(db, config, withConnectors(whitelist, outcome.connectors));
+      const counts = countSelectedPools(registry, config, withConnectors(whitelist, outcome.connectors));
       return { gate, outcome, added: { v2: counts.v2 - base.v2, v3: counts.v3 - base.v3, v4: counts.v4 - base.v4 } };
     });
     const asked = natives.length + candidates.direct.length + candidates.hubLinks.length + targetLinks.length;
@@ -94,6 +97,7 @@ async function main(args: string[]): Promise<number> {
   } finally {
     runtime.close();
     db.close();
+    if (registry !== db) registry.close();
   }
   return 0;
 }

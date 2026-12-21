@@ -2,6 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { getChainConfig } from "@/chains";
 import { migrateWithConsent } from "@/tracker/db/migrate";
 import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
+import { registryDbPath } from "@/tracker/db/paths";
 import { WriterLock } from "@/tracker/db/writer-lock";
 import { getCoverage } from "@/tracker/db/repositories/coverage";
 import { getCursor } from "@/tracker/db/repositories/cursors";
@@ -120,7 +121,7 @@ async function main(args: string[]): Promise<number> {
     throw new Error("HyperSync mode requires a HyperSync address for the chain and ENVIO_TOKEN, and cannot be used for a log rescan");
   }
 
-  const dbPath = `data/${config.chain}.db`;
+  const dbPath = registryDbPath(config);
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
   const reportPath = `data/discovery.${config.chain}.${family}.${protocol}.${startedAt.replace(/[:.]/g, "-")}.json`;

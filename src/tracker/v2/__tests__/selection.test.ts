@@ -71,7 +71,7 @@ function running() {
   for (const r of registry) t.reserves.set(r.poolId, [1n, 2n, 0n]);
   const db = registryDb(registry);
   // one for every update, as the workflow holds it
-  return { t, db, registry: new RegistryPools(db, { chain: "ETH", family: "v2" }), stream,
+  return { t, db, registry: new RegistryPools({ registry: db, scope: { chain: "ETH", family: "v2" } }), stream,
     poller: createV2Poller({ pool: t.pool, tracker, config: t.config, stream }) };
 }
 

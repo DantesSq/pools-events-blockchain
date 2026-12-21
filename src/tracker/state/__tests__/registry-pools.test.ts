@@ -1,11 +1,12 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { describe, expect, it, mock, spyOn } from "bun:test";
 import { toHex, type Address } from "viem";
 import { migrate } from "../../db/migrate";
 import { openTrackerDb, type TrackerDb } from "../../db/open";
-import { listPoolsByTokens, upsertPools } from "../../db/repositories/pools";
+import { listPoolsByIds, listPoolsByTokens, registryVersion, upsertPools } from "../../db/repositories/pools";
+import { readRegistryCopy, registryRowKey } from "../../db/repositories/registry-copies";
 import type { RegistryRecord } from "../../discovery/types";
 import { v4Pool } from "../../v4/__tests__/fixtures/registry";
-import { RegistryPools } from "../registry-pools";
+import { RegistryPools, type RegistryPoolsOptions } from "../registry-pools";
 
 const token = (n: number): Address => toHex(0xd0 + n, { size: 20 });
 const [A, B, C, UNLISTED, D, E] = [token(1), token(2), token(3), token(4), token(5), token(6)];
@@ -22,7 +23,7 @@ function registry() {
   const db = openTrackerDb(":memory:");
   migrate(db);
   upsertPools(db, [AB]);
-  return { db, pools: new RegistryPools(db, { chain: "ETH", family: "v4" }) };
+  return { db, pools: new RegistryPools({ registry: db, scope: { chain: "ETH", family: "v4" } }) };
 }
 
 describe("registry pools between whitelisted tokens", () => {
@@ -111,7 +112,7 @@ describe("when the token set changes (D82)", () => {
   it("walks the family for a new token on more pools than the limit", () => {
     const { db } = registry();
     upsertPools(db, [BC]);
-    const pools = new RegistryPools(db, { chain: "ETH", family: "v4" }, undefined, 1);
+    const pools = new RegistryPools({ registry: db, scope: { chain: "ETH", family: "v4" }, walkAbovePools: 1 });
     expect(pools.byTokens([A])).toEqual([]);
     const query = spyOn(db, "query");
     // B is on two pools
@@ -141,11 +142,116 @@ describe("when the token set changes (D82)", () => {
   });
 });
 
+const SCOPE = { chain: "ETH", family: "v4" } as const;
+
+/** a registry in a file of its own beside the tracker's, which keeps the copy (D82); `start` is one run */
+function apart() {
+  const registry = openTrackerDb(":memory:");
+  migrate(registry);
+  upsertPools(registry, [AB]);
+  const tracker = openTrackerDb(":memory:");
+  migrate(tracker);
+  const start = (options: Partial<RegistryPoolsOptions> = {}) => new RegistryPools({ registry, copy: tracker, scope: SCOPE, ...options });
+  return { registry, tracker, start };
+}
+
+const copied = (tracker: TrackerDb) => ids(listPoolsByTokens(tracker, SCOPE, [A, B, C, D, E, UNLISTED]));
+
+describe("with the registry in a file of its own (D82)", () => {
+  it("walks the registry at the first start and leaves the pools it follows in the copy, row for row, with what the copy covers", () => {
+    const { registry, tracker, start } = apart();
+    upsertPools(registry, [BC, v4Pool(A, UNLISTED)]);
+    expect(ids(start().byTokens([A, B, C]))).toEqual(ids([AB, BC]));
+    expect(copied(tracker)).toEqual(ids([AB, BC]));
+    const row = (db: TrackerDb) => db.query("SELECT * FROM pools WHERE pool_id = ?").get(BC.poolId);
+    expect(row(tracker)).not.toBeNull();
+    expect(row(tracker)).toEqual(row(registry));
+    const version = registryVersion(registry);
+    expect(readRegistryCopy(tracker, SCOPE)).toEqual({ tokens: new Set([A, B, C]), version, versionPool: registryRowKey(registry, version) });
+    // the publisher's lookup, which reads the tracker's file
+    expect(ids(listPoolsByIds(tracker, SCOPE, [AB.sourceAddress], [AB.poolId, BC.poolId]))).toEqual(ids([AB, BC]));
+  });
+
+  it("answers a restart from the copy and walks nothing", () => {
+    const { registry, tracker, start } = apart();
+    start().byTokens([A, B, C]);
+    // a row in the copy alone: only an answer read from the copy holds it
+    upsertPools(tracker, [BC]);
+    const query = spyOn(registry, "query");
+    expect(ids(start().byTokens([A, B, C]))).toEqual(ids([AB, BC]));
+    const sent = query.mock.calls.map(([sql]) => sql).filter((sql) => sql.includes("token0"));
+    query.mockRestore();
+    expect(sent).toEqual([]);
+  });
+
+  it("gives what a walk of the registry gives at each restart: tokens in, out and back, with rows added while it was stopped", () => {
+    const { registry, start } = apart();
+    upsertPools(registry, [{ ...v4Pool(A, C), family: "v3" }, { ...v4Pool(A, B, { fee: 500, tickSpacing: 10 }), chain: "BASE" }, v4Pool(A, UNLISTED)]);
+    const runs: [Address[], RegistryRecord[]][] = [
+      [[A, B], []], [[A, B, C], [BC, v4Pool(A, C)]], [[A, B, C], [v4Pool(C, D), v4Pool(D, E)]], [[A, B], []],
+      [[B, C, D, E], [v4Pool(B, E)]], [[A, C, D, E], [v4Pool(A, E)]], [[], []], [[A, B, C, D, E, UNLISTED], []],
+    ];
+    for (const [tokens, added] of runs) {
+      upsertPools(registry, added);
+      expectTheWalk(registry, start(), tokens);
+    }
+  });
+
+  it("copies the pools added at the head with the step that finds them", () => {
+    const { registry, tracker, start } = apart();
+    const pools = start();
+    pools.byTokens([A, B, C]);
+    upsertPools(registry, [BC, v4Pool(A, UNLISTED)]);
+    expect(ids(pools.byTokens([A, B, C]))).toEqual(ids([AB, BC]));
+    expect(copied(tracker)).toEqual(ids([AB, BC]));
+    expect(readRegistryCopy(tracker, SCOPE)?.version).toBe(registryVersion(registry));
+  });
+
+  it("walks the registry again when its rows were renumbered, and says so", () => {
+    const { registry, start } = apart();
+    upsertPools(registry, [BC]);
+    start().byTokens([A, B, C]);
+    // what a VACUUM may do: the row the copy was read up to now holds another pool, and that one would be missed
+    registry.query("DELETE FROM pools WHERE rowid = ?").run(registryVersion(registry));
+    upsertPools(registry, [v4Pool(A, C), BC]);
+    const warn = mock();
+    expect(ids(start({ log: { warn } }).byTokens([A, B, C]))).toEqual(ids([AB, BC, v4Pool(A, C)]));
+    expect(warn).toHaveBeenCalledTimes(1);
+    const quiet = mock();
+    expectTheWalk(registry, start({ log: { warn: quiet } }), [A, B, C]);
+    expect(quiet).not.toHaveBeenCalled();
+  });
+
+  it("walks for a new token on more pools than the limit and copies what it adds", () => {
+    const { registry, tracker, start } = apart();
+    upsertPools(registry, [BC]);
+    const pools = start({ walkAbovePools: 1 });
+    expect(pools.byTokens([A])).toEqual([]);
+    expect(ids(pools.byTokens([A, B, C]))).toEqual(ids([AB, BC]));
+    expect(copied(tracker)).toEqual(ids([AB, BC]));
+    expect(readRegistryCopy(tracker, SCOPE)?.tokens).toEqual(new Set([A, B, C]));
+  });
+
+  it("leaves its answer and the copy as they were when the copy cannot be saved, and saves at the next step", () => {
+    const { registry, tracker, start } = apart();
+    const pools = start();
+    expect(ids(pools.byTokens([A, B]))).toEqual([AB.poolId]);
+    upsertPools(registry, [BC]);
+    const transaction = spyOn(tracker, "transaction").mockImplementationOnce(() => { throw new Error("disk full"); });
+    expect(() => pools.byTokens([A, B, C])).toThrow("disk full");
+    transaction.mockRestore();
+    expect(readRegistryCopy(tracker, SCOPE)?.tokens).toEqual(new Set([A, B]));
+    expect(ids(pools.byTokens([A, B, C]))).toEqual(ids([AB, BC]));
+    expect(readRegistryCopy(tracker, SCOPE)?.tokens).toEqual(new Set([A, B, C]));
+    expect(copied(tracker)).toEqual(ids([AB, BC]));
+  });
+});
+
 describe("with the pools held at the tip", () => {
   function withTip(held: RegistryRecord[]) {
     const { db } = registry();
     const tip = { pools: (family: RegistryRecord["family"]) => held.filter((record) => record.family === family) };
-    return new RegistryPools(db, { chain: "ETH", family: "v4" }, tip);
+    return new RegistryPools({ registry: db, scope: { chain: "ETH", family: "v4" }, tip });
   }
 
   it("adds those of its family between the tokens, once, as the registry would give them", () => {
@@ -157,7 +263,7 @@ describe("with the pools held at the tip", () => {
 
   it("gives a held pool once after discovery has committed it", () => {
     const { db } = registry();
-    const pools = new RegistryPools(db, { chain: "ETH", family: "v4" }, { pools: () => [BC] });
+    const pools = new RegistryPools({ registry: db, scope: { chain: "ETH", family: "v4" }, tip: { pools: () => [BC] } });
     expect(ids(pools.byTokens([A, B, C]))).toEqual(ids([AB, BC]));
     upsertPools(db, [BC]);
     expect(ids(pools.byTokens([A, B, C]))).toEqual(ids([AB, BC]));

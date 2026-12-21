@@ -30,11 +30,11 @@ const pin = v4.deployBlock + 100n;
  * A registry covered to one block before the pin for every registered deployment but v3, which
  * stays uncovered and so `waiting`, as it is until its backfill.
  */
-function seeded(): string {
+function seeded(file = "ETH.db"): string {
   const cwd = mkdtempSync(join(tmpdir(), "tracker-cli-"));
   directories.push(cwd);
   mkdirSync(join(cwd, "data"));
-  const db = openTrackerDb(join(cwd, "data/ETH.db"));
+  const db = openTrackerDb(join(cwd, "data", file));
   try {
     migrate(db);
     for (const { target, deployBlock } of discoveryDeployments("ETH")) {
@@ -56,10 +56,10 @@ const statuses = (report: { lastCycle: { deployments: { family: string; protocol
 /** port 1 refuses: no test may reach a real cex or dex Redis */
 const NO_REDIS = "redis://127.0.0.1:1";
 
-async function run(args = defaults, scenario = "success", directory?: string, cexRedis = NO_REDIS, dexRedis = NO_REDIS) {
+async function run(args = defaults, scenario = "success", directory?: string, cexRedis = NO_REDIS, dexRedis = NO_REDIS, env: Record<string, string> = {}) {
   const cwd = directory ?? seeded();
   const child = Bun.spawn([process.execPath, "--no-env-file", "--preload", preload, script, ...args], {
-    cwd, env: { ...process.env, TRACKER_LIVE: "0", RUNNER_TEST_SCENARIO: scenario, CEX_REDIS_URL: cexRedis, DEX_V3_REDIS_URL: dexRedis }, stdout: "pipe", stderr: "pipe",
+    cwd, env: { ...process.env, TRACKER_LIVE: "0", RUNNER_TEST_SCENARIO: scenario, CEX_REDIS_URL: cexRedis, DEX_V3_REDIS_URL: dexRedis, ...env }, stdout: "pipe", stderr: "pipe",
   });
   const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
   try {
@@ -159,6 +159,54 @@ describe("discovery-only runner", () => {
     const t = await run(defaults, "stuck-stream");
     expect(t.code).toBe(2); expect(t.stderr).toContain("ALERT");
     expect(t.report.failure.kind).toBe("stuck-stream");
+  });
+});
+
+const APART = { RUNNER_TEST_SEPARATE_REGISTRY: "1" };
+
+function rows(path: string, table: string): number {
+  const db = openTrackerDb(path, { readonly: true });
+  try { return db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()!.n; }
+  finally { db.close(); }
+}
+
+describe("with the registry in a file of its own (D82)", () => {
+  const full = ["ETH", "--once", "--max-requests=200", "--max-seconds=10"];
+  it("discovers into the registry's file and leaves the tracker's without pools", async () => {
+    const cwd = seeded("ETH.registry.db");
+    const t = await run(defaults, "success", cwd, NO_REDIS, NO_REDIS, APART);
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    expect(statuses(t.report)).toMatchObject({ "v2:uniswap": ["committed", 1], "v4:uniswap": ["committed", 1] });
+    expect(rows(join(cwd, "data/ETH.registry.db"), "pools")).toBe(2);
+    expect(rows(join(cwd, "data/ETH.db"), "pools")).toBe(0);
+  });
+  it("refuses to start without the registry's file, and creates no database", async () => {
+    const cwd = emptyDirectory();
+    mkdirSync(join(cwd, "data"));
+    const t = await run(defaults, "success", cwd, NO_REDIS, NO_REDIS, APART);
+    expect(t.code).toBe(2);
+    expect(t.report.failure.message).toBe("data/ETH.registry.db is missing: ETH keeps its registry in a file of its own (D82)");
+    expect(readdirSync(join(cwd, "data")).filter((name) => !name.endsWith(".json"))).toEqual([]);
+  });
+  it("keeps the tracker's tables in its own file and discovery's in the registry's, and restores the next run from the tracker's", async () => {
+    const cwd = seeded("ETH.registry.db");
+    const first = await run(full, "success", cwd, NO_REDIS, NO_REDIS, APART);
+    expect(first.stderr).toBe(""); expect(first.code).toBe(0);
+    const tracker = join(cwd, "data/ETH.db");
+    const registry = join(cwd, "data/ETH.registry.db");
+    // what the copy covers, for v2, v4 and v3
+    expect(rows(tracker, "registry_copies")).toBe(3);
+    for (const table of ["checkpoint_batches", "whitelist_entries", "tokens"]) {
+      expect(rows(tracker, table)).toBeGreaterThan(0);
+      expect(rows(registry, table)).toBe(0);
+    }
+    expect(rows(registry, "coverage")).toBeGreaterThan(0);
+    expect(rows(tracker, "coverage")).toBe(0);
+    expect(rows(registry, "registry_copies")).toBe(0);
+    const second = await run(full, "success", cwd, NO_REDIS, NO_REDIS, APART);
+    expect(second.stderr).toBe(""); expect(second.code).toBe(0);
+    expect(second.report).toMatchObject({ lastStep: { kind: "restored", reason: "start" }, lastV3Step: { step: { kind: "restored" } },
+      lastV4Steps: [{ step: { kind: "restored" } }] });
   });
 });
 

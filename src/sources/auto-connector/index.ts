@@ -21,18 +21,21 @@ export class AutoConnectorSource implements TokenSource {
   private readonly config: ChainConfig;
   private readonly listed: WhitelistConfig;
   private readonly bans: Pick<BanList, "pools"> | undefined;
+  private readonly registry: TrackerDb;
   private unsearched = "";
 
-  constructor(db: TrackerDb, config: ChainConfig, listed: WhitelistConfig, bans?: Pick<BanList, "pools">) {
+  /** `registry`: the registry's file on a chain with `separateRegistry` (D82); the whitelist stays in `db` */
+  constructor(db: TrackerDb, config: ChainConfig, listed: WhitelistConfig, bans?: Pick<BanList, "pools">, registry: TrackerDb = db) {
     this.db = db;
     this.config = config;
     this.listed = listed;
     this.bans = bans;
+    this.registry = registry;
   }
 
   async fetch(): Promise<TokenEntry[]> {
     const whitelist = createWhitelistManager({ db: this.db, config: this.listed, sources: [] }).effective();
-    const { connectors, unsearched } = connectorLinks(this.db, this.config, whitelist, this.bans);
+    const { connectors, unsearched } = connectorLinks(this.registry, this.config, whitelist, this.bans);
     const left = unsearched.toSorted().join(", ");
     // said when the set changes, not at each refresh
     if (left !== this.unsearched) {

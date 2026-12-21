@@ -31,6 +31,8 @@ export type V3StepResult =
 
 export type V3WorkflowOptions = {
   db: TrackerDb;
+  /** the registry's file on a chain with `separateRegistry`: the pools are read from it and copied to `db` (D82) */
+  registry?: TrackerDb;
   pool: RpcPool;
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3" | "poolReadsPerStep">;
@@ -64,7 +66,8 @@ export class V3Workflow {
     v3StateEvents(options.config.chain);
     this.options = options;
     this.checkpointEvery = BigInt(interval);
-    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v3" }, options.tip);
+    this.registry = new RegistryPools({ registry: options.registry ?? options.db, copy: options.registry && options.db,
+      scope: { chain: options.config.chain, family: "v3" }, tip: options.tip });
   }
 
   get stream(): V3Stream | undefined {

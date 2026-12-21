@@ -148,6 +148,18 @@ describe("the auto-connector source", () => {
     expect([...v4Tracked(s.db, s.manager).keys()]).toEqual(expect.arrayContaining([TV.poolId, V_ETH.poolId]));
   });
 
+  it("reads the pools from the registry's file when the chain keeps it apart, and the other sources' tokens from the tracker's (D82)", async () => {
+    const s = setup();
+    await refreshAll(s.manager);
+    // the tracker's file keeps the whitelist and no pool; the registry's has every pool and no whitelist
+    const registry = openTrackerDb(":memory:");
+    migrate(registry);
+    upsertPools(registry, records);
+    s.db.query("DELETE FROM pools").run();
+    expect(await listedConnectors(new AutoConnectorSource(s.db, ETHEREUM, s.listed))).toEqual([]);
+    expect(await listedConnectors(new AutoConnectorSource(s.db, ETHEREUM, s.listed, undefined, registry))).toEqual([X, V, W].sort());
+  });
+
   it("goes one hop only: a connector makes no other, even once applied", async () => {
     const s = setup();
     await refreshAll(s.manager);

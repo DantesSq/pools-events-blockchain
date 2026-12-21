@@ -68,6 +68,8 @@ describe("migrate", () => {
       "cursors",
       "pool_bans",
       "pools",
+      "registry_copies",
+      "registry_copy_tokens",
       "schema_migrations",
       "tokens",
       "whitelist_entries",
@@ -138,7 +140,7 @@ describe("migrate", () => {
     const db = openTrackerDb(freshPath());
     migrate(db, MIGRATIONS.filter(({ id }) => id < 5));
     expect(() => migrateWithConsent(db, { allowed: false })).toThrow("5 (pool-bans)");
-    expect(migrateWithConsent(db, { allowed: true })).toEqual([5]);
+    expect(migrateWithConsent(db, { allowed: true })).toEqual([5, 6]);
     const insert = (stream: string) => db
       .query("INSERT INTO pool_bans (chain, stream, pool_id, token, reason, block, note, first_seen) VALUES ('ETH', ?, '0x01', '0x02', 'token-refuses-pool', 1, NULL, 1)")
       .run(stream);

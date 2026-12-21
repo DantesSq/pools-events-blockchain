@@ -96,6 +96,13 @@ export interface ChainConfig {
   connectorMaxPoolsPerToken?: number;
 
   /**
+   * The registry, every pool with discovery's coverage, lives in `data/<CHAIN>.registry.db` and the
+   * tracker works in `data/<CHAIN>.db` with a copy of the pools it follows (D82): a registry of
+   * millions of pools is then read for new tokens and new pools alone, never walked at a start.
+   */
+  separateRegistry?: boolean;
+
+  /**
    * The most pools one step of a family reads. The rest wait for the next steps, each reading at its
    * own block, and the family is published once every pool was read or tried. Unset: all in one step.
    */

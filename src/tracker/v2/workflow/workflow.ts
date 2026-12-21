@@ -32,6 +32,8 @@ export type V2StepResult =
 
 export type V2WorkflowOptions = {
   db: TrackerDb;
+  /** the registry's file on a chain with `separateRegistry`: the pairs are read from it and copied to `db` (D82) */
+  registry?: TrackerDb;
   pool: RpcPool;
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "multicall3" | "checkpointIntervalBlocks" | "poolReadsPerStep" | "blockTimeMs">;
@@ -62,7 +64,8 @@ export class V2Workflow {
     if (interval === undefined || !Number.isSafeInteger(interval) || interval < 1) throw new Error("Invalid checkpoint interval");
     this.options = options;
     this.checkpointEvery = BigInt(interval);
-    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v2" }, options.tip);
+    this.registry = new RegistryPools({ registry: options.registry ?? options.db, copy: options.registry && options.db,
+      scope: { chain: options.config.chain, family: "v2" }, tip: options.tip });
     this.fees = new FactoryFees({ pool: options.pool, config: options.config });
   }
 

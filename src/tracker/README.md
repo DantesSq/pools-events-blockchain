@@ -70,8 +70,14 @@ advances processing on its own.
 - `runner/`: discovery cycles, head observations, request/time budgets and shutdown.
 
 The runner owns writes to `data/<CHAIN>.db`; `data/<CHAIN>.census.db` belongs to `census.ts`.
+A chain with `separateRegistry` (D82) keeps its registry, every pool with discovery's coverage and
+pins, in `data/<CHAIN>.registry.db`, which `discover`, `reconcile-v2`, head discovery, the connector
+search and the watcher use; `data/<CHAIN>.db` keeps the whitelist, tokens, bans, checkpoints and a
+copy of the pools the runner follows. The runner holds both files' locks (`db/chain-files.ts`) and
+refuses to start if the registry's file is missing. `db/paths.ts` names both.
 One process at a time writes `data/<CHAIN>.db`: the runner, `discover` and `reconcile-v2` each hold
-`data/<CHAIN>.db.lock` while they run (`db/writer-lock.ts`). One started meanwhile stops before any
+`data/<CHAIN>.db.lock` (the registry's file's lock on a chain with `separateRegistry`) while they run
+(`db/writer-lock.ts`). One started meanwhile stops before any
 request: the runner and `discover` with exit code 2 and a report, `reconcile-v2` with exit code 1.
 A stopping runner deletes every checkpoint at or after its own block, so a second one would undo the
 first's. A paused process (Ctrl+Z) keeps the lock; the OS frees it when the process ends, `kill -9`
@@ -97,7 +103,10 @@ Each step selects its pools again, but reads the registry only when the whitelis
 changed or a pool was added (`state/registry-pools.ts`, D52). The first read walks every pool of
 the family; after it a change reads what moved (D82): the pools of the tokens newly listed, through
 the token indexes, and the rows added since. A new token on more than 100,000 pools has the family
-walked again. v4 and v3 plan their repairs on the held states themselves (`stream.states()`), not a copy.
+walked again. On a chain with `separateRegistry` the tracker's file keeps a copy of the pools it
+follows and what that copy covers (`db/repositories/registry-copies.ts`), saved with each step that
+changes it, so even a start reads the copy and only what changed since; the first start walks and
+fills it. v4 and v3 plan their repairs on the held states themselves (`stream.states()`), not a copy.
 Selection also offers the pools `TipPools` holds (`discovery/tip-pools.ts`, D53): created after
 discovery's pin, read at the head after each discovery run, kept in memory until discovery commits
 them, and offered no more once their block leaves the head journal. A new pool between listed tokens

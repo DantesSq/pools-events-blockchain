@@ -87,7 +87,7 @@ async function running() {
   t.onMulticall((query) => query.contracts.map((call) => answer(held, call)));
   await poller.poll(); await poller.poll();
   // one for every update, as the workflow holds it
-  return { ...s, t, stream, poller, held, registry: new RegistryPools(s.db, { chain: "ETH", family: "v3" }) };
+  return { ...s, t, stream, poller, held, registry: new RegistryPools({ registry: s.db, scope: { chain: "ETH", family: "v3" } }) };
 }
 
 function update(x: Awaited<ReturnType<typeof running>>, uninitialized: ReadonlySet<PoolId> = new Set(), banned?: ReadonlySet<string>) {

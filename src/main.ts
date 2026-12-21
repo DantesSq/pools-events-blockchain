@@ -2,9 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { getChainConfig } from "@/chains";
 import { BanList } from "@/sources/bans";
 import { readBanList } from "@/sources/bans/read";
-import { migrateWithConsent } from "@/tracker/db/migrate";
-import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
-import { WriterLock } from "@/tracker/db/writer-lock";
+import { ChainFiles } from "@/tracker/db/chain-files";
 import { DISCOVERY_BLOCKS_BY_HASH, HeadDiscovery, type HeadDiscoveryResult } from "@/tracker/discovery/head";
 import { TipPools } from "@/tracker/discovery/tip-pools";
 import type { BlockRef } from "@/tracker/discovery/types";
@@ -59,8 +57,7 @@ export async function main(args: string[]): Promise<number> {
   const reporter = startMetricsReporter({ metrics, pool: runtime.pool });
   const startedAt = new Date().toISOString();
   const reportPath = `data/tracker.${config.chain}.${startedAt.replaceAll(":", "-")}.json`;
-  let writerLock: WriterLock | undefined;
-  let db: TrackerDb | undefined;
+  let files: ChainFiles | undefined;
   let whitelist: WhitelistManager | undefined;
   let tokens: TokenCatalog | undefined;
   let publisher: RedisPublisher | undefined;
@@ -82,33 +79,32 @@ export async function main(args: string[]): Promise<number> {
   let finalV3Checkpoint: Readonly<BlockRef> | undefined;
   let failure: { message: string; kind?: string } | undefined;
   try {
-    const dbPath = `data/${config.chain}.db`;
-    writerLock = new WriterLock(dbPath);
-    db = openTrackerDb(dbPath);
-    migrateWithConsent(db, { allowed: options.migrate });
+    files = new ChainFiles(config, { migrate: options.migrate });
+    const { tracker: db, registry } = files;
+    // on a chain with `separateRegistry` the pools are read there and those followed copied to `db` (D82)
+    const apart = registry === db ? undefined : registry;
     // one read of each block for the state steps, the tip and discovery (D55)
     const blockLogs = new BlockLogs({ pool: runtime.pool, tracker, answers });
     const logs = new JournalLogSource({ pool: runtime.pool, config, tracker, maxBlocksByHash: DISCOVERY_BLOCKS_BY_HASH, blockLogs });
-    const discovery = new HeadDiscovery({ db, pool: runtime.pool, logs, config, tracker });
+    const discovery = new HeadDiscovery({ db: registry, pool: runtime.pool, logs, config, tracker });
     const discoveryMetrics = metrics.stream("discovery");
     const tip = options.discoveryOnly ? undefined : new TipPools({ logs, config, tracker });
     if (!options.discoveryOnly) {
       const bans = options.bans ? new BanList({ db, chain: config.chain, read: (chain) => readBanList(dexRedisUrl(), chain) }) : undefined;
-      whitelist = await startWhitelist(db, config, { ...options, banList: bans });
+      whitelist = await startWhitelist(db, config, { ...options, banList: bans, registry: apart });
       tokens = new TokenCatalog({ db, pool: runtime.pool, config });
       if (options.publish) {
         publisher = new RedisPublisher({ url: dexRedisUrl(), chain: config.chain, db, tip, tokens, metrics: (stream) => metrics.stream(`redis:${stream}`) });
       }
-      v2 = new V2Workflow({ db, pool: runtime.pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v2") });
+      v2 = new V2Workflow({ db, registry: apart, pool: runtime.pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v2") });
       const families = stateFamilies(config.chain, options);
       if (families.missing.length > 0) console.log(`[tracker] ${config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
       const { pool } = runtime;
-      const trackerDb = db;
       v4 = families.v4.map((deployment) => {
         const poolManager = deployment.poolManager.toLowerCase();
-        return { poolManager, workflow: new V4Workflow({ db: trackerDb, pool, tracker, config, deployment, tip, bans, blockLogs, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
+        return { poolManager, workflow: new V4Workflow({ db, registry: apart, pool, tracker, config, deployment, tip, bans, blockLogs, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
       });
-      if (families.v3) v3 = new V3Workflow({ db, pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v3") });
+      if (families.v3) v3 = new V3Workflow({ db, registry: apart, pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v3") });
     }
     feed?.start();
     let lastCycleAt = Number.NEGATIVE_INFINITY;
@@ -231,8 +227,7 @@ export async function main(args: string[]): Promise<number> {
     await publisher?.close();
     whitelist?.stop();
     reporter.flush(); reporter.stop(); runtime.close();
-    db?.close();
-    writerLock?.release();
+    files?.close();
   }
   const budget = runtime.snapshot();
   await writeFile(reportPath, JSON.stringify({ stage: "4f", startedAt,

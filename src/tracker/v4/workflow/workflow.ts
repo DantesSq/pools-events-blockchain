@@ -31,6 +31,8 @@ export type V4StepResult =
 
 export type V4WorkflowOptions = {
   db: TrackerDb;
+  /** the registry's file on a chain with `separateRegistry`: the pools are read from it and copied to `db` (D82) */
+  registry?: TrackerDb;
   pool: RpcPool;
   tracker: HeadTracker;
   config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "v4ReplayLimitBlocks" | "poolReadsPerStep">;
@@ -60,7 +62,8 @@ export class V4Workflow {
     if (interval === undefined || !Number.isSafeInteger(interval) || interval < 1) throw new Error("Invalid checkpoint interval");
     this.options = options;
     this.checkpointEvery = BigInt(interval);
-    this.registry = new RegistryPools(options.db, { chain: options.config.chain, family: "v4" }, options.tip);
+    this.registry = new RegistryPools({ registry: options.registry ?? options.db, copy: options.registry && options.db,
+      scope: { chain: options.config.chain, family: "v4" }, tip: options.tip });
   }
 
   get stream(): V4Stream | undefined {

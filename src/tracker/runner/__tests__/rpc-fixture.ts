@@ -17,9 +17,11 @@ const lateBlock = scenario === "late-block" || laggingHead;
 /** a chain with `headSockets`: the test's own socket server, or none when it names no URL */
 const headSocketUrl = process.env.RUNNER_TEST_HEAD_SOCKET;
 const headSockets = scenario === "head-sockets" ? (headSocketUrl ? [{ url: headSocketUrl, probedAt: "2026-12-17" }] : []) : undefined;
+/** the registry in a file of its own (D82), whatever the scenario */
+const separateRegistry = process.env.RUNNER_TEST_SEPARATE_REGISTRY === "1" ? true : undefined;
 mock.module("@/chains", () => ({ getChainConfig: (chain: string) => {
   const config = originalConfig(chain);
-  return { ...config, reorgDepth: 3, pollIntervalMs: 10, headPollDelayMs: lateBlock ? config.headPollDelayMs : undefined, headSockets,
+  return { ...config, reorgDepth: 3, pollIntervalMs: 10, headPollDelayMs: lateBlock ? config.headPollDelayMs : undefined, headSockets, separateRegistry,
     getLogs: { ...config.getLogs, initialRange: 30_000_000, maxRange: 30_000_000 },
     rpcs: config.rpcs.map((rpc) => ({ ...rpc, maxRequestsPerSecond: 10_000,
       measured: { ...rpc.measured, maxLogsRangeBySparseTopic: 30_000_000, maxLogsRangeByAddress: 30_000_000,

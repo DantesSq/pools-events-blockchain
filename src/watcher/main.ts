@@ -1,5 +1,6 @@
 import { getChainConfig } from "@/chains";
 import { dexRedisUrl } from "@/redis/connection";
+import { registryDbPath } from "@/tracker/db/paths";
 import { ChainWatch } from "./chain-watch";
 import { readCoverage } from "./coverage";
 import { expectedStreams } from "./expected";
@@ -20,7 +21,7 @@ const DISCOVERY_SLACK_BLOCKS = 10;
 
 /**
  * Watches the trackers of the chains named, from outside them: their head records in Redis and
- * their discovery coverage in `data/<CHAIN>.db`, both read only. Problems go to Telegram.
+ * their discovery coverage in `registryDbPath`'s file, both read only. Problems go to Telegram.
  */
 export async function main(args: string[]): Promise<number> {
   if (args.length === 0 || args.includes("--help") || new Set(args).size !== args.length) {
@@ -42,7 +43,7 @@ export async function main(args: string[]): Promise<number> {
       allowedLag: config.discoveryConfirmations + (config.discoverySlackBlocks ?? DISCOVERY_SLACK_BLOCKS),
       holdMs: HOLD_MS, remindEveryMs: REMIND_EVERY_MS, startedAt,
     })),
-    sources: { heads, coverage: (chain) => readCoverage(`data/${chain}.db`, chain) },
+    sources: { heads, coverage: (chain) => readCoverage(registryDbPath(getChainConfig(chain)), chain) },
     send: (text) => sendTelegram({ token, chatId }, text, { timeoutMs: TELEGRAM_TIMEOUT_MS }),
     holdMs: HOLD_MS,
     dailyHourUtc: DAILY_HOUR_UTC,

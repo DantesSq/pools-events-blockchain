@@ -114,7 +114,7 @@ async function running(more: ReturnType<typeof wholeBinanceList> = { targets: []
   t.onMulticall((query) => query.contracts.map((call) => success(held, call)));
   await poller.poll(); await poller.poll();
   // one for every update, as the workflow holds it
-  return { ...s, t, stream, poller, held, registry: new RegistryPools(s.db, { chain: "ETH", family: "v4" }) };
+  return { ...s, t, stream, poller, held, registry: new RegistryPools({ registry: s.db, scope: { chain: "ETH", family: "v4" } }) };
 }
 
 function update(x: Awaited<ReturnType<typeof running>>, banned?: ReadonlySet<string>) {

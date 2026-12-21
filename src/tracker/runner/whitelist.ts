@@ -26,7 +26,7 @@ import { createWhitelistManager, type WhitelistManager } from "../whitelist/mana
  * are good enough to go on with, as listings change slowly and the next refresh tries again. The
  * bridge tokens come on top of those, so a run goes on without them.
  */
-export async function startWhitelist(db: TrackerDb, config: ChainConfig, options: { cexTargets: boolean; binanceTargets: boolean; bridgeTargets: boolean; connectors: boolean; banList?: BanList }): Promise<WhitelistManager> {
+export async function startWhitelist(db: TrackerDb, config: ChainConfig, options: { cexTargets: boolean; binanceTargets: boolean; bridgeTargets: boolean; connectors: boolean; banList?: BanList; registry?: TrackerDb }): Promise<WhitelistManager> {
   const settings = defaultWhitelistConfig(config);
   const sources: TokenSource[] = [createManualSource({ filePath: manualTokenFile(config.chain) })];
   if (options.cexTargets) sources.push(new CexTokenSource(cexRedisUrl()));
@@ -40,7 +40,7 @@ export async function startWhitelist(db: TrackerDb, config: ChainConfig, options
   for (const { id } of sources) settings.sources[id] ??= { enabled: true };
   if (options.connectors) {
     // the copy of the settings includes the ban list, so a banned token makes no connector
-    sources.push(new AutoConnectorSource(db, config, { ...settings, sources: { ...settings.sources } }, options.banList));
+    sources.push(new AutoConnectorSource(db, config, { ...settings, sources: { ...settings.sources } }, options.banList, options.registry));
     // derived from our own registry: a large drop follows a change of the target lists, not an outage
     settings.sources[AUTO_CONNECTOR_SOURCE_ID] = { enabled: true, massRemovalThreshold: 1 };
   }

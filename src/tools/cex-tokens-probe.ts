@@ -7,6 +7,7 @@ import { createManualSource, manualTokenFile } from "@/sources/manual";
 import { BINANCE_SOURCE_ID, CEX_SOURCE_ID, type TokenEntry } from "@/sources/types";
 import { migrate } from "@/tracker/db/migrate";
 import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
+import { registryDbPath, trackerDbPath } from "@/tracker/db/paths";
 import { listPoolsByTokens } from "@/tracker/db/repositories/pools";
 import { stateFamilies } from "@/tracker/runner/state-families";
 import { selectEligible, trackedTokens } from "@/tracker/v2/selection";
@@ -22,8 +23,8 @@ import { createWhitelistManager, type EffectiveWhitelist } from "@/tracker/white
  *
  *   bun --no-env-file src/tools/cex-tokens-probe.ts ETH
  *
- * LIVE but read-only: cex's Redis (`CEX_REDIS_URL`, by default the VPS's loopback) and
- * data/<CHAIN>.db. Writes nothing.
+ * LIVE but read-only: cex's Redis (`CEX_REDIS_URL`, by default the VPS's loopback),
+ * data/<CHAIN>.db and, on a chain with `separateRegistry`, data/<CHAIN>.registry.db. Writes nothing.
  */
 const usage = "usage: bun --no-env-file src/tools/cex-tokens-probe.ts <CHAIN>";
 const VENUE_THRESHOLDS = [1, 2, 3, 4];
@@ -69,7 +70,8 @@ export function storedWhitelist(db: TrackerDb, config: ChainConfig, sources: rea
   return createWhitelistManager({ db, config: settings, sources: [] }).effective();
 }
 
-export async function probe(db: TrackerDb, config: ChainConfig, cex: CexTokens): Promise<string[]> {
+/** `registry`: the registry's file on a chain with `separateRegistry` (D82); the stored whitelist is in `db` */
+export async function probe(db: TrackerDb, config: ChainConfig, cex: CexTokens, registry: TrackerDb = db): Promise<string[]> {
   const { chain } = config;
   const stored = storedWhitelist(db, config, [BINANCE_SOURCE_ID]);
   const manual = await createManualSource({ filePath: manualTokenFile(chain) }).fetch(chain);
@@ -83,12 +85,12 @@ export async function probe(db: TrackerDb, config: ChainConfig, cex: CexTokens):
       `${String(venue.badAddress).padStart(11)}  ${new Date(venue.lastChangeAt).toISOString()}`);
   }
   lines.push("", "whitelist                        tokens      v2      v3      v4");
-  lines.push(countLine("today (manual + Binance)", stored, countSelectedPools(db, config, stored)));
+  lines.push(countLine("today (manual + Binance)", stored, countSelectedPools(registry, config, stored)));
   for (const least of VENUE_THRESHOLDS) {
     const tokens = cex.tokens.filter(({ venues }) => venues.length >= least);
     if (tokens.length === 0) continue;
     const whitelist = await whitelistOf(config, new Map([["manual", manual], [CEX_SOURCE_ID, cexTokenEntries(tokens, chain)]]));
-    lines.push(countLine(`manual + cex, ${least}+ venues`, whitelist, countSelectedPools(db, config, whitelist)));
+    lines.push(countLine(`manual + cex, ${least}+ venues`, whitelist, countSelectedPools(registry, config, whitelist)));
   }
   return lines;
 }
@@ -103,10 +105,14 @@ async function main(args: string[]): Promise<number> {
   if (!chain || rest.length > 0) throw new Error(usage);
   const config = getChainConfig(chain);
   const cex = parseCexTokens(await readCexChainRows(cexRedisUrl()), config.chain);
-  const db = openTrackerDb(`data/${config.chain}.db`, { readonly: true });
+  const db = openTrackerDb(trackerDbPath(config.chain), { readonly: true });
+  const registry = config.separateRegistry ? openTrackerDb(registryDbPath(config), { readonly: true }) : db;
   try {
-    for (const line of await probe(db, config, cex)) console.log(line);
-  } finally { db.close(); }
+    for (const line of await probe(db, config, cex, registry)) console.log(line);
+  } finally {
+    db.close();
+    if (registry !== db) registry.close();
+  }
   return 0;
 }
 
