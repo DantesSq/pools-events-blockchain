@@ -266,7 +266,9 @@ describe("full runner", () => {
       lastV4Steps: [{ step: { kind: "snapshotted" } }], lastV3Step: { step: { kind: "snapshotted" } } });
     expect(t.report.lastV4Steps[0].step.cursor).toEqual(t.report.lastStep.cursor);
     expect(t.report.lastV3Step.step.cursor).toEqual(t.report.lastStep.cursor);
-    expect(t.stdout).not.toContain("not tracked");
+    expect(t.stdout).toContain("no algebra deployment is registered, not tracked");
+    expect(t.stdout).not.toContain("v4 deployment");
+    expect(t.stdout).not.toContain("v3 deployment");
   });
   it("leaves v4 out with --no-v4, and otherwise snapshots a stream for the chain's PoolManager", async () => {
     const without = await run(v2Only);
@@ -344,11 +346,13 @@ describe("full runner", () => {
       const t = await run(["ETH", "--publish", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle", undefined, NO_REDIS, redis.url);
       expect(t.code).toBe(143);
       expect(t.report.published).toMatchObject({ failures: 0, superseded: false });
-      expect(t.report.published.streams.map(({ stream, pools }: { stream: string; pools: number }) => [stream, pools]))
-        .toEqual([["v2", 0], ["v4:0x000000000004444c5dc75cb358380d2e3de08a90", 0], ["v3", 0]]);
+      expect(t.report.published.streams.map(({ stream, pools }: { stream: string; pools: number }) => [stream, pools]).sort())
+        .toEqual([["v2", 0], ["v3", 0], ["v4:0x000000000004444c5dc75cb358380d2e3de08a90", 0]]);
       // a snapshot alone is not published: the second cycle's step is the first that read up to the head
       const changes = await redis.changes("ETH");
-      expect(changes.map((change) => change.kind === "step" ? change.stream : change.kind)).toEqual(["reset", "v2", "v4:0x000000000004444c5dc75cb358380d2e3de08a90", "v3"]);
+      expect(changes[0]?.kind).toBe("reset");
+      expect(changes.slice(1).map((change) => (change.kind === "step" ? change.stream : change.kind)).sort())
+        .toEqual(["v2", "v3", "v4:0x000000000004444c5dc75cb358380d2e3de08a90"]);
       expect(changes.map(({ seq }) => seq)).toEqual([0, 1, 2, 3]);
       expect(parseEpoch(await redis.get(epochKey("ETH")))?.epoch).toBe(t.report.published.epoch);
       expect(await redis.keys(headMatch("ETH"))).toEqual([]);

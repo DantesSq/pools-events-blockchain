@@ -79,6 +79,8 @@ export class RedisPublisher {
   private retryAt = 0;
   private superseded = false;
   private failures = 0;
+  /** Serializes all socket transactions (`WATCH/MULTI/EXEC`) across concurrent family publishers. */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: RedisPublisherOptions) {
     this.options = options;
@@ -87,21 +89,21 @@ export class RedisPublisher {
   }
 
   /** `fees`: the v2 workflow's, for the pools whose factory sets their fee. Without them those pools wait. */
-  publishV2(stream: V2Stream, head: BlockHeader, fees?: Pick<FactoryFees, "get">): Promise<PublishResult> {
-    return this.publish(stream, head, v2Priceable, encodeV2, fees && ((poolId) => fees.get(poolId)));
+  publishV2(stream: V2Stream, head: BlockHeader, fees?: Pick<FactoryFees, "get">, options?: { skipIfUnchanged?: boolean }): Promise<PublishResult> {
+    return this.publish(stream, head, v2Priceable, encodeV2, fees && ((poolId) => fees.get(poolId)), options);
   }
 
   /** `fees`: the v3 workflow's, for mutable-fee v3 forks. Immutable forks ignore it; mutable forks wait until read. */
-  publishV3(stream: V3Stream, head: BlockHeader, fees?: Pick<V3PoolFees, "get">): Promise<PublishResult> {
-    return this.publish(stream, head, ticksPriceable, encodeV3, fees && ((poolId) => fees.get(poolId)));
+  publishV3(stream: V3Stream, head: BlockHeader, fees?: Pick<V3PoolFees, "get">, options?: { skipIfUnchanged?: boolean }): Promise<PublishResult> {
+    return this.publish(stream, head, ticksPriceable, encodeV3, fees && ((poolId) => fees.get(poolId)), options);
   }
 
-  publishV4(stream: V4Stream, head: BlockHeader): Promise<PublishResult> {
-    return this.publish(stream, head, ticksPriceable, encodeV4);
+  publishV4(stream: V4Stream, head: BlockHeader, options?: { skipIfUnchanged?: boolean }): Promise<PublishResult> {
+    return this.publish(stream, head, ticksPriceable, encodeV4, undefined, options);
   }
 
-  publishAlgebra(stream: AlgebraStream, head: BlockHeader): Promise<PublishResult> {
-    return this.publish(stream, head, ticksPriceable, encodeAlgebra);
+  publishAlgebra(stream: AlgebraStream, head: BlockHeader, options?: { skipIfUnchanged?: boolean }): Promise<PublishResult> {
+    return this.publish(stream, head, ticksPriceable, encodeAlgebra, undefined, options);
   }
 
   /**
@@ -123,41 +125,54 @@ export class RedisPublisher {
     };
   }
 
-  /** Never throws: a stop must not depend on Redis. */
+  /** Never throws: a stop must not depend on Redis. Waits for any in-flight publish before retiring. */
   async close(): Promise<void> {
-    const connection = this.connection;
-    this.connection = undefined;
-    if (!connection) return;
-    try { await connection.retire(); }
-    catch (error) { this.log.warn(`[redis] heads not withdrawn, they expire by themselves: ${messageOf(error)}`); }
-    finally { connection.close(); }
+    return this.serialize(async () => {
+      const connection = this.connection;
+      this.connection = undefined;
+      if (!connection) return;
+      try { await connection.retire(); }
+      catch (error) { this.log.warn(`[redis] heads not withdrawn, they expire by themselves: ${messageOf(error)}`); }
+      finally { connection.close(); }
+    });
   }
 
-  /** `head` is the block the stream's cursor stands at. */
-  private async publish<State extends object, Event, Terms extends object = never>(
+  /** `head` is the block the stream's cursor stands at. Serialized so concurrent families never interleave `MULTI/EXEC`. */
+  private publish<State extends object, Event, Terms extends object = never>(
     stream: StateStream<State, Event>,
     head: BlockHeader,
     priceable: Priceable<State>,
     encode: Encode<State, Terms>,
     termsOf?: TermsOf<Terms>,
+    options?: { skipIfUnchanged?: boolean },
   ): Promise<PublishResult> {
-    if (this.superseded || this.now() < this.retryAt) return { kind: "paused" };
-    const id = streamIdOf(stream.scope);
-    const metrics = this.options.metrics?.(id);
-    const began = performance.now();
-    try {
-      const connection = await this.connected();
-      await this.writeTokenTable(connection);
-      const { records, removed, moved } = await this.write(connection, id, stream, head, priceable, encode, termsOf);
-      metrics?.time("publish", performance.now() - began);
-      metrics?.page(records + removed);
-      if (moved && head.timestamp !== undefined) metrics?.time("block-age", this.now() - Number(head.timestamp) * 1000);
-      return { kind: "published", records, removed };
-    } catch (error) {
-      metrics?.error(error);
-      this.disconnect(error);
-      return { kind: "failed", error };
-    }
+    return this.serialize(async () => {
+      if (this.superseded || this.now() < this.retryAt) return { kind: "paused" };
+      const id = streamIdOf(stream.scope);
+      const metrics = this.options.metrics?.(id);
+      const began = performance.now();
+      try {
+        const connection = await this.connected();
+        await this.writeTokenTable(connection);
+        const { records, removed, moved, skipped } = await this.write(connection, id, stream, head, priceable, encode, termsOf, options?.skipIfUnchanged === true);
+        if (!skipped) {
+          metrics?.time("publish", performance.now() - began);
+          metrics?.page(records + removed);
+          if (moved && head.timestamp !== undefined) metrics?.time("block-age", this.now() - Number(head.timestamp) * 1000);
+        }
+        return { kind: "published", records, removed };
+      } catch (error) {
+        metrics?.error(error);
+        this.disconnect(error);
+        return { kind: "failed", error };
+      }
+    });
+  }
+
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work, work);
+    this.queue = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   private async write<State extends object, Event, Terms extends object>(
@@ -168,6 +183,7 @@ export class RedisPublisher {
     priceable: Priceable<State>,
     encode: Encode<State, Terms>,
     termsOf: TermsOf<Terms> | undefined,
+    skipIfUnchanged = false,
   ) {
     const output = this.outputOf(id);
     const { pools } = output;
@@ -201,9 +217,10 @@ export class RedisPublisher {
     };
     const moved = output.block?.hash !== head.hash;
     if (moved || records.length > 0 || removed.length > 0) await connection.writeStep({ stream: id, records, removed, head: wireHead });
+    else if (skipIfUnchanged) return { records: 0, removed: 0, moved: false, skipped: true };
     else await connection.refreshHead(wireHead);
     output.block = head;
-    return { records: records.length, removed: removed.length, moved };
+    return { records: records.length, removed: removed.length, moved, skipped: false };
   }
 
   /** Before the stream's own write, so no head of an epoch stands before its table. */

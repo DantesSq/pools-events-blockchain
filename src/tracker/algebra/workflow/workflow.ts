@@ -6,7 +6,7 @@ import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockRef } from "../../discovery/types";
 import type { BlockLogs } from "../../logs/block-logs";
 import type { HeadTracker } from "../../logs/head-tracker";
-import type { HeadUpdate } from "../../logs/types";
+import type { BlockHeader, HeadUpdate } from "../../logs/types";
 import type { StreamMetrics } from "../../metrics/collector";
 import type { RpcPool } from "../../providers/pool";
 import { isCheckpointDue } from "../../state/checkpoints/due";
@@ -89,17 +89,17 @@ export class AlgebraWorkflow {
     return this.tracked ? this.save(this.tracked.stream) : undefined;
   }
 
-  async step(update: HeadUpdate, whitelist: EffectiveWhitelist): Promise<AlgebraStepResult> {
+  async step(update: HeadUpdate, whitelist: EffectiveWhitelist, onProcessed?: (head: BlockHeader) => Promise<void> | void): Promise<AlgebraStepResult> {
     if (this.stepping) throw new Error("algebra workflow steps must not overlap");
     this.stepping = true;
     try {
-      return await this.advance(update, whitelist);
+      return await this.advance(update, whitelist, onProcessed);
     } finally {
       this.stepping = false;
     }
   }
 
-  private async advance(update: HeadUpdate, whitelist: EffectiveWhitelist): Promise<AlgebraStepResult> {
+  private async advance(update: HeadUpdate, whitelist: EffectiveWhitelist, onProcessed?: (head: BlockHeader) => Promise<void> | void): Promise<AlgebraStepResult> {
     if (update.kind === "recovery-required") {
       throw new Error("Head tracker found no common ancestor; state tracking cannot continue");
     }
@@ -117,6 +117,7 @@ export class AlgebraWorkflow {
         return this.bootstrap(update.head, whitelist, "recovery");
 
       case "processed": {
+        if (onProcessed && !tracked.batches.filling) await onProcessed(poll.head);
         const due = isCheckpointDue(this.lastSaved, tracked.stream.cursor(), this.checkpointEvery);
         const pools = await this.update(tracked, whitelist, due);
         return {

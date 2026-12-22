@@ -600,4 +600,65 @@ maybe("Redis publisher against a failing Redis", () => {
       expect(await p.publishV2(stream, timed(9))).toEqual({ kind: "published", records: 1, removed: 0 });
     } finally { await p.close(); }
   });
+
+  it("serializes concurrent publish calls across families on its single connection without interleaving MULTI/EXEC", async () => {
+    const p3 = v3Pool(WETH!, USDC!);
+    const p4 = v4Pool(WETH!, USDC!);
+    const p = new RedisPublisher({ url: redis.url, chain: "ETH", db: registryDb([A, p3, p4]), tokens: allTokens, log: quiet });
+    try {
+      const s2 = v2Stream([[A.poolId, reserves(10n)]]);
+      const band = { lower: -120, upper: 120, ticks: new Map([[0, { liquidityGross: 10n, liquidityNet: 10n }]]), sorted: [0] };
+      const s3 = createV3Stream({
+        chain: "ETH", reorgDepth: 4,
+        initial: { cursor: chain[9]!, states: new Map([[p3.poolId, { sqrtPriceX96: getSqrtRatioAtTick(0), tick: 0, fee: 3000, liquidity: 10n, blockNumber: 9n, band }]]) },
+      });
+      const s4 = createV4Stream({
+        chain: "ETH", poolManager: MANAGER, reorgDepth: 4,
+        initial: { cursor: chain[9]!, states: new Map([[p4.poolId, { sqrtPriceX96: getSqrtRatioAtTick(0), tick: 0, lpFee: 3000, protocolFee: 0, liquidity: 10n, blockNumber: 9n, band }]]) },
+      });
+
+      const results = await Promise.all([
+        p.publishV2(s2, timed(9)),
+        p.publishV3(s3, timed(9)),
+        p.publishV4(s4, timed(9)),
+      ]);
+      expect(results).toEqual([
+        { kind: "published", records: 1, removed: 0 },
+        { kind: "published", records: 1, removed: 0 },
+        { kind: "published", records: 1, removed: 0 },
+      ]);
+      expect(p.status().failures).toBe(0);
+      expect(p.status().superseded).toBe(false);
+      const changes = (await redis.changes("ETH")).filter((c) => c.epoch === p.status().epoch);
+      expect(changes.map((c) => c.seq)).toEqual([0, 1, 2, 3]);
+    } finally { await p.close(); }
+  });
+
+  it("skips Redis writes when skipIfUnchanged is set and nothing changed, but emits a delta when state mutates at the same head", async () => {
+    const p = new RedisPublisher({ url: redis.url, chain: "ETH", db: registryDb([A, B]), tokens: allTokens, log: quiet });
+    try {
+      const stream = v2Stream([[A.poolId, reserves(10n)]]);
+      await p.publishV2(stream, timed(9));
+
+      // Same head, zero state changes -> skipIfUnchanged issues 0 publisher Redis commands
+      const noopCommands = await redis.commandsDuring(async () => {
+        const result = await p.publishV2(stream, timed(9), undefined, { skipIfUnchanged: true });
+        expect(result).toEqual({ kind: "published", records: 0, removed: 0 });
+      });
+      expect(noopCommands.filter((c) => /^(WATCH|GET|MULTI|EXEC|MSET|UNLINK|XADD|SET)/.test(c))).toEqual([]);
+
+      // Same head, new pool admitted after early publish -> emits delta write
+      stream.admit(new Map([[B.poolId, reserves(30n, 40n)]]), chain[9]!);
+      const deltaCommands = await redis.commandsDuring(async () => {
+        const result = await p.publishV2(stream, timed(9), undefined, { skipIfUnchanged: true });
+        expect(result).toEqual({ kind: "published", records: 1, removed: 0 });
+      });
+      expect(deltaCommands).toEqual(expect.arrayContaining([
+        `MSET ${poolKey("ETH", "v2", B.poolId)}`,
+        "XADD dex:v3:changes:ETH",
+        "SET dex:v3:head:ETH:v2",
+      ]));
+      expect((await redis.pools("ETH", "v2")).sort()).toEqual([A.poolId, B.poolId].sort());
+    } finally { await p.close(); }
+  });
 });

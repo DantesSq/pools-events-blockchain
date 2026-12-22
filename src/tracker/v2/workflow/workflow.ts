@@ -6,7 +6,7 @@ import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockLogs } from "../../logs/block-logs";
 import type { BlockRef } from "../../discovery/types";
 import type { HeadTracker } from "../../logs/head-tracker";
-import type { HeadUpdate } from "../../logs/types";
+import type { BlockHeader, HeadUpdate } from "../../logs/types";
 import type { StreamMetrics } from "../../metrics/collector";
 import type { RpcPool } from "../../providers/pool";
 import { isCheckpointDue } from "../../state/checkpoints/due";
@@ -82,18 +82,18 @@ export class V2Workflow {
     return this.tracked ? this.save(this.tracked.stream) : undefined;
   }
 
-  /** `whitelist` is the effective set at this update; steps never overlap. */
-  async step(update: HeadUpdate, whitelist: EffectiveWhitelist): Promise<V2StepResult> {
+  /** `whitelist` is the effective set at this update; steps never overlap. `onProcessed` runs right after log replay, before slow admission/fee multicalls. */
+  async step(update: HeadUpdate, whitelist: EffectiveWhitelist, onProcessed?: (head: BlockHeader) => Promise<void> | void): Promise<V2StepResult> {
     if (this.stepping) throw new Error("v2 workflow steps must not overlap");
     this.stepping = true;
     try {
-      return await this.advance(update, whitelist);
+      return await this.advance(update, whitelist, onProcessed);
     } finally {
       this.stepping = false;
     }
   }
 
-  private async advance(update: HeadUpdate, whitelist: EffectiveWhitelist): Promise<V2StepResult> {
+  private async advance(update: HeadUpdate, whitelist: EffectiveWhitelist, onProcessed?: (head: BlockHeader) => Promise<void> | void): Promise<V2StepResult> {
     // The head journal itself is lost: no checkpoint or snapshot of this stream can repair that.
     if (update.kind === "recovery-required") throw new Error("Head tracker found no common ancestor; state tracking cannot continue");
     const tracked = this.tracked;
@@ -106,6 +106,9 @@ export class V2Workflow {
       return this.bootstrap(update.head, whitelist, "recovery");
     }
     if (poll.kind !== "processed") return { kind: "polled", poll };
+
+    // Publish already-synced state immediately before running slow new-pool snapshots or fee polls.
+    if (onProcessed && !tracked.batches.filling) await onProcessed(poll.head);
 
     const pairs = await this.update(tracked, whitelist);
     const due = isCheckpointDue(this.lastSaved, tracked.stream.cursor(), this.checkpointEvery);

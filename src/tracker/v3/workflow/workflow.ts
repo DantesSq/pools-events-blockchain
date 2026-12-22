@@ -6,7 +6,7 @@ import type { TipPools } from "../../discovery/tip-pools";
 import type { BlockLogs } from "../../logs/block-logs";
 import type { BlockRef } from "../../discovery/types";
 import type { HeadTracker } from "../../logs/head-tracker";
-import type { HeadUpdate } from "../../logs/types";
+import type { BlockHeader, HeadUpdate } from "../../logs/types";
 import type { StreamMetrics } from "../../metrics/collector";
 import type { RpcPool } from "../../providers/pool";
 import { isCheckpointDue } from "../../state/checkpoints/due";
@@ -87,18 +87,18 @@ export class V3Workflow {
     return this.tracked ? this.save(this.tracked.stream) : undefined;
   }
 
-  /** `whitelist` is the effective set at this update; steps never overlap. */
-  async step(update: HeadUpdate, whitelist: EffectiveWhitelist): Promise<V3StepResult> {
+  /** `whitelist` is the effective set at this update; steps never overlap. `onProcessed` runs right after log replay, before slow admission/reband/fee multicalls. */
+  async step(update: HeadUpdate, whitelist: EffectiveWhitelist, onProcessed?: (head: BlockHeader) => Promise<void> | void): Promise<V3StepResult> {
     if (this.stepping) throw new Error("v3 workflow steps must not overlap");
     this.stepping = true;
     try {
-      return await this.advance(update, whitelist);
+      return await this.advance(update, whitelist, onProcessed);
     } finally {
       this.stepping = false;
     }
   }
 
-  private async advance(update: HeadUpdate, whitelist: EffectiveWhitelist): Promise<V3StepResult> {
+  private async advance(update: HeadUpdate, whitelist: EffectiveWhitelist, onProcessed?: (head: BlockHeader) => Promise<void> | void): Promise<V3StepResult> {
     // The head journal itself is lost: no checkpoint or snapshot of this stream can repair that.
     if (update.kind === "recovery-required") throw new Error("Head tracker found no common ancestor; state tracking cannot continue");
 
@@ -115,6 +115,7 @@ export class V3Workflow {
         return this.bootstrap(update.head, whitelist, "recovery");
 
       case "processed": {
+        if (onProcessed && !tracked.batches.filling) await onProcessed(poll.head);
         const due = isCheckpointDue(this.lastSaved, tracked.stream.cursor(), this.checkpointEvery);
         // uninitialized pools are read again only on the steps that save a checkpoint
         const pools = await this.update(tracked, whitelist, due);

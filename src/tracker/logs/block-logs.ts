@@ -23,9 +23,11 @@ export class BlockLogs {
   private readonly copies = new Map<Hash, Copy>();
   private readonly answers: TipAnswers | undefined;
 
-  constructor(options: { pool: RpcPool; tracker: Pick<HeadTracker, "headers">; answers?: TipAnswers }) {
+  constructor(options: { pool: RpcPool; tracker: Pick<HeadTracker, "headers">; answers?: TipAnswers; events?: readonly AbiEvent[] }) {
     this.tracker = options.tracker;
     this.answers = options.answers;
+    // Pre-seeding known chain events ensures concurrent readers on cycle 1 share one in-flight fetch.
+    for (const event of options.events ?? []) this.events.set(toEventSelector(event), event);
     this.read = createGetLogsByBlockHash(options.pool, (page, expected) => prepareJournalPage(page, expected, this.tracker.headers()));
   }
 
