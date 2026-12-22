@@ -104,7 +104,7 @@ describe("discoveryDeployments", () => {
       expect(d.target.sourceAddress).toBe(d.target.sourceAddress.toLowerCase() as Address);
       expect(d.deployBlock).toBeGreaterThan(0n);
       expect([d.creationEvent.event.name, d.creationEvent.poolIdArg]).toEqual(
-        { v2: ["PairCreated", "pair"], v3: ["PoolCreated", "pool"], v4: ["Initialize", "id"] }[d.target.family]
+        { v2: ["PairCreated", "pair"], v3: ["PoolCreated", "pool"], v4: ["Initialize", "id"], algebra: ["Pool", "pool"] }[d.target.family]
       );
     }
     expect(all.filter((d) => d.subgraph).map((d) => d.target.protocol)).toEqual(["uniswap", "uniswap"]);

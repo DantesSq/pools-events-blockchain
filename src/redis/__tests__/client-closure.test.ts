@@ -52,7 +52,7 @@ describe("the Redis client a consumer imports", () => {
   });
 
   it("reaches the contract, the client and the families' math, and no tracker code", () => {
-    expect(files.filter((file) => !/^src\/redis\/(contract|client\/[\w-]+)\.ts$/.test(file) && !/^src\/pools\/v[234]\/core\/[\w-]+\.ts$/.test(file))).toEqual([]);
+    expect(files.filter((file) => !/^src\/redis\/(contract|client\/[\w-]+)\.ts$/.test(file) && !/^src\/pools\/(v[234]\/core|clmm)\/[\w-]+\.ts$/.test(file))).toEqual([]);
     expect(files.filter((file) => readFileSync(join(ROOT, file), "utf8").includes("Bun."))).toEqual([]);
   });
 });

@@ -1,8 +1,9 @@
 import { getAmountOut } from "../../pools/v2/core/cpmm-math";
+import { camelotGetAmountOut, solidlyV1GetAmountOut } from "../../pools/v2/core/solidly-v1-math";
 import { solidlyGetAmountOut, SolidlyUnquotableError } from "../../pools/v2/core/stable-math";
-import { walkExactInput as walkV3 } from "../../pools/v3/core/tick-walk";
+import { walkExactInput as walkClmm } from "../../pools/clmm/tick-walk";
 import { walkExactInput as walkV4 } from "../../pools/v4/core/tick-walk";
-import type { WirePool, WireSolidlyPool } from "../contract";
+import type { WireCamelotPool, WirePool, WireSolidlyPool, WireSolidlyV1Pool } from "../contract";
 
 export type Quote =
   | { status: "ok"; amountOut: bigint }
@@ -22,11 +23,18 @@ export function quoteExactInput(pool: WirePool, tokenIn: string, amountIn: bigin
     return { status: "ok", amountOut: getAmountOut(amountIn, BigInt(reserveIn), BigInt(reserveOut), pool.feeBps) };
   }
   if (pool.family === "solidly") return quoteSolidly(pool, zeroForOne, amountIn);
+  if (pool.family === "solidly-v1") return quoteSolidlyV1(pool, zeroForOne, amountIn);
+  if (pool.family === "camelot") return quoteCamelot(pool, zeroForOne, amountIn);
   const depth = {
     sqrtPriceX96: BigInt(pool.sqrtPriceX96), tick: pool.tick, liquidity: BigInt(pool.liquidity), tickSpacing: pool.tickSpacing,
     ticks: pool.ticks.map(([tick, liquidityNet]) => ({ tick, liquidityNet: BigInt(liquidityNet) })), window: pool.band, zeroForOne, amountIn,
   };
-  const walked = pool.family === "v3" ? walkV3({ ...depth, fee: pool.fee }) : walkV4({ ...depth, lpFee: pool.lpFee, protocolFee: pool.protocolFee });
+  const walked =
+    pool.family === "v3"
+      ? walkClmm({ ...depth, fee: pool.fee, stepMode: "compressed" })
+      : pool.family === "algebra"
+        ? walkClmm({ ...depth, fee: zeroForOne ? pool.feeZto : pool.feeOtz, stepMode: pool.tickStepMode })
+        : walkV4({ ...depth, lpFee: pool.lpFee, protocolFee: pool.protocolFee });
   if (walked.status === "ok") return { status: "ok", amountOut: walked.amountOut };
   return walked.status === "window-exhausted" ? { status: "beyond-band" } : { status: "unfillable" };
 }
@@ -38,6 +46,34 @@ function quoteSolidly(pool: WireSolidlyPool, zeroForOne: boolean, amountIn: bigi
     const amountOut = solidlyGetAmountOut({
       amountIn, tokenInIsToken0: zeroForOne, reserve0: BigInt(pool.reserve0), reserve1: BigInt(pool.reserve1),
       decimals0: pool.token0.decimals, decimals1: pool.token1.decimals, stable: pool.stable, feeBps: pool.feeBps,
+    });
+    return { status: "ok", amountOut };
+  } catch (error) {
+    if (error instanceof SolidlyUnquotableError) return { status: "unfillable" };
+    throw error;
+  }
+}
+
+function quoteSolidlyV1(pool: WireSolidlyV1Pool, zeroForOne: boolean, amountIn: bigint): Quote {
+  if (amountIn <= 0n) return { status: "unfillable" };
+  try {
+    const amountOut = solidlyV1GetAmountOut({
+      amountIn, tokenInIsToken0: zeroForOne, reserve0: BigInt(pool.reserve0), reserve1: BigInt(pool.reserve1),
+      decimals0: pool.token0.decimals, decimals1: pool.token1.decimals, stable: pool.stable, feeBps: pool.feeBps,
+    });
+    return { status: "ok", amountOut };
+  } catch (error) {
+    if (error instanceof SolidlyUnquotableError) return { status: "unfillable" };
+    throw error;
+  }
+}
+
+function quoteCamelot(pool: WireCamelotPool, zeroForOne: boolean, amountIn: bigint): Quote {
+  if (amountIn <= 0n) return { status: "unfillable" };
+  try {
+    const amountOut = camelotGetAmountOut({
+      amountIn, tokenInIsToken0: zeroForOne, reserve0: BigInt(pool.reserve0), reserve1: BigInt(pool.reserve1),
+      decimals0: pool.token0.decimals, decimals1: pool.token1.decimals, stable: pool.stable, fee0: pool.fee0, fee1: pool.fee1,
     });
     return { status: "ok", amountOut };
   } catch (error) {

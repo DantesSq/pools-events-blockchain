@@ -141,13 +141,16 @@ describe("v3 tracking rule", () => {
     expect(eligible.get(TARGET_WETH.poolId)!.band).toEqual({ below: -9_164, above: 6_932 });
   });
 
-  it("leaves out every pool of a fork whose fee can move, since the registry's tier may not be its fee", async () => {
+  it("leaves out unclassified fee-mutability forks, and admits mutable-fee forks even with null registry fee", async () => {
     const s = await setup();
-    // Temporarily change the descriptor, then restore it; module mocks would leak into other suites.
     const descriptor = Object.getOwnPropertyDescriptor(UNISWAP_V3, "feeMutability")!;
     try {
-      Object.defineProperty(UNISWAP_V3, "feeMutability", { ...descriptor, value: "mutable" });
+      Object.defineProperty(UNISWAP_V3, "feeMutability", { ...descriptor, value: "unclassified" });
       expect(eligibleOf(s).size).toBe(0);
+
+      Object.defineProperty(UNISWAP_V3, "feeMutability", { ...descriptor, value: "mutable" });
+      // mutable-fee forks admit pools regardless of registry fee (live fee is polled by V3PoolFees before publishing)
+      expect(eligibleOf(s).size).toBe(tracked.length + 1); // includes FEE_HALF since live fee may have moved
     } finally {
       Object.defineProperty(UNISWAP_V3, "feeMutability", descriptor);
     }

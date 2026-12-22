@@ -38,6 +38,13 @@ export interface V3Protocol {
    */
   readonly feeMutability: "immutable" | "mutable" | "unclassified";
 
+  /**
+   * Pool view selector returning the live swap fee for `feeMutability: "mutable"` protocols.
+   * Default: `"fee"`. Ramses V2 CL keeps the immutable initial tier in `fee()` and exposes the
+   * mutable live fee in `currentFee()`.
+   */
+  readonly feeReadMethod?: "fee" | "currentFee";
+
   /** The full `slot0`: the shared `V3_POOL_ABI` stops before `feeProtocol`, which then decodes as 0. */
   readonly slot0Abi: Abi;
 

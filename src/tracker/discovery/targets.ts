@@ -6,13 +6,14 @@ import { INITIALIZE_EVENT } from "@/pools/v4/core/events";
 import { allV4Venues } from "@/pools/v4/protocols/registry";
 import type { DiscoveryTarget } from "./flavours";
 import { allV3Venues } from "@/pools/v3/protocols/registry";
+import { allAlgebraVenues } from "@/pools/algebra/protocols/registry";
 
 /**
  * Every deployment on a chain whose pools need discovering, in one family-neutral shape — read
  * straight from the protocol registries, so registering a fork is all it takes to enrol it.
  */
 export interface DiscoveryDeployment {
-  target: DiscoveryTarget & { family: "v2" | "v4" | "v3" };
+  target: DiscoveryTarget & { family: "v2" | "v4" | "v3" | "algebra" };
   deployBlock: bigint;
   subgraph?: SubgraphRef;
   /** Emitted by `target.sourceAddress`, one log per pool; `poolIdArg` names the decoded arg holding the pool's id. */
@@ -38,7 +39,7 @@ export function discoveryDeployments(
       subgraph: venue.deployment.subgraph,
       creationEvent: {
         event: venue.protocol.events.pairCreated,
-        poolIdArg: venue.protocol.flavor === "solidly" ? ("pool" as const) : ("pair" as const),
+        poolIdArg: venue.protocol.creationPoolIdArg ?? ("pair" as const),
       },
     }));
 
@@ -72,10 +73,25 @@ export function discoveryDeployments(
     }));
 
 
+  const algebraVenues = allAlgebraVenues()
+    .filter((venue) => venue.deployment.chain === chain)
+    .map((venue) => ({
+      target: {
+        chain,
+        family: "algebra" as const,
+        protocol: venue.protocol.id,
+        sourceAddress: lower(venue.deployment.factory),
+      },
+      deployBlock: venue.deployment.deployBlock,
+      subgraph: venue.deployment.subgraph,
+      creationEvent: { event: venue.protocol.creationEvent, poolIdArg: "pool" as const },
+    }));
+
   return [
     ...v2Venues,
     ...v3Venues,
     ...v4Venues,
+    ...algebraVenues,
   ];
 }
 
@@ -83,18 +99,28 @@ export function findDiscoveryDeployment(
   chain: NormalizedChain,
   family: string,
   protocol: string,
+  sourceAddress?: string,
 ): DiscoveryDeployment {
   const all = discoveryDeployments(chain);
-  const found = all.find(
-    (d) => d.target.family === family && d.target.protocol === protocol,
+  const wantedSource = sourceAddress?.toLowerCase();
+  const matches = all.filter(
+    (d) =>
+      d.target.family === family &&
+      d.target.protocol === protocol &&
+      (wantedSource === undefined || d.target.sourceAddress === wantedSource),
   );
-  if (!found) {
+  if (matches.length === 0) {
     const known =
       all.map((d) => `${d.target.family} ${d.target.protocol}`).join(", ") ||
       "none";
     throw new Error(
-      `no ${family} ${protocol} deployment on ${chain} — registered: ${known}`,
+      `no ${family} ${protocol}${wantedSource ? ` (${wantedSource})` : ""} deployment on ${chain} — registered: ${known}`,
     );
   }
-  return found;
+  if (matches.length > 1) {
+    throw new Error(
+      `${matches.length} ${family} ${protocol} deployments on ${chain} (${matches.map((m) => m.target.sourceAddress).join(", ")}) — specify sourceAddress`,
+    );
+  }
+  return matches[0]!;
 }

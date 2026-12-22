@@ -40,7 +40,7 @@ export const PREFIX = "dex:v3";
 export const CONTRACT_VERSION = 1;
 export const HEAD_TTL_MS = 60_000;
 
-/** `v2`, `v3` or `v4:<PoolManager>`, lowercase */
+/** `v2`, `v3`, `algebra` or `v4:<PoolManager>`, lowercase */
 export type StreamId = string;
 
 export const epochKey = (chain: string) => `${PREFIX}:epoch:${chain}`;
@@ -139,7 +139,56 @@ export type WireSolidlyPool = WirePoolBase & {
   feeBps: number;
 };
 
-export type WirePool = WireV2Pool | WireSolidlyPool | WireV3Pool | WireV4Pool;
+/**
+ * A pool of a classic Solidly v1 fork (Ramses V2 on Arbitrum), in the `v2` stream beside `v2` and
+ * `solidly`. Separate family from `solidly` (Aerodrome / Velodrome v2) because Solidly v1's
+ * `_get_y` Newton solver stops at `|y - yPrev| <= 1` and diverges from Aerodrome's on live pools.
+ */
+export type WireSolidlyV1Pool = WirePoolBase & {
+  family: "solidly-v1";
+  factory: string;
+  reserve0: string;
+  reserve1: string;
+  stable: boolean;
+  /** Bips of the input (out of 10,000), polled from `factory.pairFee(pair)` about once a minute. */
+  feeBps: number;
+};
+
+/**
+ * A Camelot V2 pool, in the `v2` stream. Uses a 100,000 fee denominator (0.1 bps precision) with
+ * directional fees (`fee0` for token0 input, `fee1` for token1 input), fused `x·y=k` when
+ * `stable === false`, and classic Solidly v1 `x³y+y³x=k` when `stable === true`.
+ */
+export type WireCamelotPool = WirePoolBase & {
+  family: "camelot";
+  factory: string;
+  reserve0: string;
+  reserve1: string;
+  stable: boolean;
+  /** `token0FeePercent` out of 100,000 (applied when selling token0) */
+  fee0: number;
+  /** `token1FeePercent` out of 100,000 (applied when selling token1) */
+  fee1: number;
+};
+
+/**
+ * An Algebra CLMM pool (Algebra 1.9 such as Camelot V3 / QuickSwap V3, or Algebra Integral such as
+ * Camelot V4), in the `algebra` stream. Unlike Uniswap V3, fees are dynamic and directional
+ * (`feeZto` for token0→token1, `feeOtz` for token1→token0), and tick traversal depends on the
+ * engine variant (`tickStepMode`: `"raw-bitmap"` for Algebra 1.9, `"linked-list"` for Integral).
+ */
+export type WireAlgebraPool = WirePoolBase & WireTicks & {
+  family: "algebra";
+  factory: string;
+  /** hundredths of a bip when selling token0 (zeroForOne) */
+  feeZto: number;
+  /** hundredths of a bip when selling token1 (oneForZero) */
+  feeOtz: number;
+  /** how the pool steps between ticks: compressed words (v1.8), raw 256-tick words (v1.9), or linked list (Integral) */
+  tickStepMode: "compressed" | "raw-bitmap" | "linked-list";
+};
+
+export type WirePool = WireV2Pool | WireSolidlyPool | WireSolidlyV1Pool | WireCamelotPool | WireV3Pool | WireV4Pool | WireAlgebraPool;
 
 export type WireEpoch = { v: number; epoch: number; startedAt: number };
 
@@ -224,15 +273,24 @@ export function parsePool(json: string | null): WirePool | null {
   const value = parseVersioned(json);
   if (!value || typeof value.stream !== "string" || typeof value.id !== "string") return null;
   if (!isToken(value.token0) || !isToken(value.token1) || typeof value.block !== "number") return null;
-  if (value.family === "v2" || value.family === "solidly") {
+  if (value.family === "v2" || value.family === "solidly" || value.family === "solidly-v1") {
     if (!isDecimal(value.reserve0) || !isDecimal(value.reserve1) || typeof value.feeBps !== "number") return null;
     if (value.family === "v2") return value as WireV2Pool;
-    return typeof value.stable === "boolean" ? (value as WireSolidlyPool) : null;
+    return typeof value.stable === "boolean" ? (value as WireSolidlyPool | WireSolidlyV1Pool) : null;
   }
-  if (value.family !== "v3" && value.family !== "v4") return null;
+  if (value.family === "camelot") {
+    if (!isDecimal(value.reserve0) || !isDecimal(value.reserve1) || typeof value.stable !== "boolean") return null;
+    return typeof value.fee0 === "number" && typeof value.fee1 === "number" ? (value as WireCamelotPool) : null;
+  }
+  if (value.family !== "v3" && value.family !== "v4" && value.family !== "algebra") return null;
   if (!isDecimal(value.sqrtPriceX96) || !isDecimal(value.liquidity) || typeof value.tick !== "number" || typeof value.tickSpacing !== "number") return null;
   if (!Array.isArray(value.ticks) || typeof value.band?.lower !== "number" || typeof value.band?.upper !== "number") return null;
   if (value.family === "v3") return typeof value.fee === "number" ? (value as WireV3Pool) : null;
+  if (value.family === "algebra") {
+    return typeof value.feeZto === "number" && typeof value.feeOtz === "number" &&
+      (value.tickStepMode === "compressed" || value.tickStepMode === "raw-bitmap" || value.tickStepMode === "linked-list")
+      ? (value as WireAlgebraPool) : null;
+  }
   return typeof value.lpFee === "number" && typeof value.protocolFee === "number" && typeof value.hooks === "string" ? (value as WireV4Pool) : null;
 }
 
@@ -328,7 +386,7 @@ function tokenBanProblem(value: unknown): string | null {
 function poolBanProblem(value: unknown): string | null {
   const ban = value as Partial<WirePoolBan> | null | undefined;
   if (typeof ban?.stream !== "string" || typeof ban.id !== "string") return `a pool ban without a stream and an id: ${shown(value)}`;
-  const idOfStream = ban.stream === "v2" || ban.stream === "v3" ? LOWERCASE_ADDRESS : V4_STREAM.test(ban.stream) ? V4_POOL_ID : null;
+  const idOfStream = ban.stream === "v2" || ban.stream === "v3" || ban.stream === "algebra" ? LOWERCASE_ADDRESS : V4_STREAM.test(ban.stream) ? V4_POOL_ID : null;
   if (!idOfStream) return `pool ${ban.id}: unknown stream ${ban.stream}`;
   if (!idOfStream.test(ban.id)) return `not a lowercase pool id of ${ban.stream}: ${ban.id}`;
   if (typeof ban.token !== "string" || !LOWERCASE_ADDRESS.test(ban.token) || ban.token === NATIVE_CURRENCY) return `pool ${ban.id}: no lowercase token that refuses it`;

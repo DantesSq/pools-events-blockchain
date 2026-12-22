@@ -3,9 +3,9 @@ import { parseRunnerArgs } from "../args";
 
 it("parses both modes and requires bounded execution", () => {
   expect(parseRunnerArgs(["ETH", "--discovery-only", "--once", "--max-requests=100", "--max-seconds=60"]))
-    .toEqual({ chain: "ETH", discoveryOnly: true, once: true, migrate: false, cexTargets: false, binanceTargets: false, bridgeTargets: false, connectors: false, bans: false, v4: false, v3: false, publish: false, maxRequests: 100, maxSeconds: 60 });
+    .toEqual({ chain: "ETH", discoveryOnly: true, once: true, migrate: false, cexTargets: false, binanceTargets: false, bridgeTargets: false, connectors: false, bans: false, v4: false, v3: false, algebra: false, publish: false, maxRequests: 100, maxSeconds: 60 });
   expect(parseRunnerArgs(["ETH", "--max-requests=100", "--max-seconds=60"]))
-    .toEqual({ chain: "ETH", discoveryOnly: false, once: false, migrate: false, cexTargets: false, binanceTargets: false, bridgeTargets: false, connectors: false, bans: false, v4: true, v3: true, publish: false, maxRequests: 100, maxSeconds: 60 });
+    .toEqual({ chain: "ETH", discoveryOnly: false, once: false, migrate: false, cexTargets: false, binanceTargets: false, bridgeTargets: false, connectors: false, bans: false, v4: true, v3: true, algebra: true, publish: false, maxRequests: 100, maxSeconds: 60 });
   expect(parseRunnerArgs(["ETH", "--discovery-only", "--migrate", "--max-requests=100", "--max-seconds=60"]).migrate).toBe(true);
   for (const args of [[], ["ETH"], ["ETH", "--discovery-only"],
     ["ETH", "--discovery-only", "--max-requests=0", "--max-seconds=60"],
@@ -27,9 +27,15 @@ it("tracks v4 unless opted out, and opts out only in the full mode", () => {
 });
 
 it("tracks v3 unless opted out, and opts out only in the full mode", () => {
-  expect(parseRunnerArgs(["ETH", "--no-v3", "--max-requests=100", "--max-seconds=60"])).toMatchObject({ v4: true, v3: false });
+  expect(parseRunnerArgs(["ETH", "--no-v3", "--max-requests=100", "--max-seconds=60"])).toMatchObject({ v4: true, v3: false, algebra: true });
   expect(() => parseRunnerArgs(["ETH", "--discovery-only", "--no-v3", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");
   expect(() => parseRunnerArgs(["ETH", "--v3", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");
+});
+
+it("tracks algebra unless opted out, and opts out only in the full mode", () => {
+  expect(parseRunnerArgs(["ARBITRUM", "--no-algebra", "--max-requests=100", "--max-seconds=60"])).toMatchObject({ v4: true, v3: true, algebra: false });
+  expect(() => parseRunnerArgs(["ARBITRUM", "--discovery-only", "--no-algebra", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");
+  expect(() => parseRunnerArgs(["ARBITRUM", "--algebra", "--max-requests=100", "--max-seconds=60"])).toThrow("usage");
 });
 
 it("takes CEX targets only in the full mode, and not together with Binance's", () => {

@@ -5,6 +5,7 @@ import { STREAM_CHECKPOINTS } from "./migrations/003-stream-checkpoints";
 import { POOLS_CREATED_BLOCK } from "./migrations/004-pools-created-block";
 import { POOL_BANS } from "./migrations/005-pool-bans";
 import { REGISTRY_COPIES } from "./migrations/006-registry-copies";
+import { ALGEBRA_FAMILY } from "./migrations/007-algebra-family";
 
 /**
  * Forward-only migrations. Each runs in its own transaction together with the row that records
@@ -21,7 +22,7 @@ export interface Migration {
   sql: string;
 }
 
-export const MIGRATIONS: readonly Migration[] = [INIT, CHECKPOINT_HISTORY, STREAM_CHECKPOINTS, POOLS_CREATED_BLOCK, POOL_BANS, REGISTRY_COPIES];
+export const MIGRATIONS: readonly Migration[] = [INIT, CHECKPOINT_HISTORY, STREAM_CHECKPOINTS, POOLS_CREATED_BLOCK, POOL_BANS, REGISTRY_COPIES, ALGEBRA_FAMILY];
 
 function appliedIds(db: TrackerDb): Set<number> {
   db.exec(`

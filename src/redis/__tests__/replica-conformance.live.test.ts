@@ -81,7 +81,7 @@ function newestCheckpoints(cwd: string): Record<StreamId, Newest> {
 function recordDifferences(record: WirePool, state: State): string[] {
   const differ: string[] = [];
   if (record.block !== Number(state.blockNumber)) differ.push("block");
-  if (record.family === "v2" || record.family === "solidly") {
+  if (record.family === "v2" || record.family === "solidly" || record.family === "solidly-v1" || record.family === "camelot") {
     const pair = state as V2TrackedState;
     if (record.reserve0 !== String(pair.reserve0)) differ.push("reserve0");
     if (record.reserve1 !== String(pair.reserve1)) differ.push("reserve1");
@@ -96,6 +96,7 @@ function recordDifferences(record: WirePool, state: State): string[] {
   if (JSON.stringify(record.ticks) !== JSON.stringify(ticks)) differ.push("ticks");
   if (record.family === "v3" && record.fee !== (pool as V3TrackedState).fee) differ.push("fee");
   if (record.family === "v4" && (record.lpFee !== (pool as V4TrackedState).lpFee || record.protocolFee !== (pool as V4TrackedState).protocolFee)) differ.push("fees");
+  if (record.family === "algebra") differ.push("unexpected-algebra");
   return differ;
 }
 

@@ -10,15 +10,20 @@ import {
 const TOKEN = `0x${"ab".repeat(20)}`;
 const tokenBan = { address: TOKEN, reason: "refuses-transfers", block: 26_610_649, note: "transfer(0) reverts for every sender" };
 const v2Ban = { stream: "v2", id: `0x${"8c".repeat(20)}`, token: `0x${"a0".repeat(20)}`, reason: "token-refuses-pool", block: 26_610_649, note: "isBlacklisted(pair)" };
+const algebraBan = { ...v2Ban, stream: "algebra", id: `0x${"9d".repeat(20)}` };
 const v4Ban = { ...v2Ban, stream: `v4:0x${"44".repeat(20)}`, id: `0x${"1b".repeat(32)}` };
-const banList = { v: 1, complete: true, tokens: [tokenBan], pools: [v2Ban, v4Ban] };
+const banList = { v: 1, complete: true, tokens: [tokenBan], pools: [v2Ban, algebraBan, v4Ban] };
 
 const token = { address: "0x01", decimals: 18, symbol: null };
 const base = { v: 1, chain: "ETH", stream: "v2", id: "0xaa", protocol: "uniswap", token0: token, token1: token, block: 9 };
 const v2 = { ...base, family: "v2", factory: "0xfa", reserve0: "1", reserve1: "2", feeBps: 30 };
 const solidly = { ...base, protocol: "aerodrome", family: "solidly", factory: "0xfa", reserve0: "1", reserve1: "2", stable: true, feeBps: 5 };
+const solidlyV1 = { ...base, chain: "ARBITRUM", protocol: "ramses", family: "solidly-v1", factory: "0xfa", reserve0: "1", reserve1: "2", stable: true, feeBps: 5 };
+const camelot = { ...base, chain: "ARBITRUM", protocol: "camelot", family: "camelot", factory: "0xfa", reserve0: "1", reserve1: "2", stable: false, fee0: 300, fee1: 500 };
 const ticks = { sqrtPriceX96: "1", tick: -5, liquidity: "0", tickSpacing: 60, band: { lower: -120, upper: 120 }, ticks: [[-60, "-7"]] };
 const v3 = { ...base, ...ticks, stream: "v3", family: "v3", factory: "0xfa", fee: 3000 };
+const algebra = { ...base, ...ticks, chain: "ARBITRUM", protocol: "camelot-v3", stream: "algebra", family: "algebra", factory: "0xfa", feeZto: 100, feeOtz: 250, tickStepMode: "raw-bitmap" };
+const algebraCompressed = { ...algebra, chain: "POLYGON", protocol: "quickswap-v3", tickStepMode: "compressed" };
 const v4 = { ...base, ...ticks, stream: "v4:0xma", family: "v4", poolManager: "0xma", hooks: "0x0000000000000000000000000000000000000000", lpFee: 3000, protocolFee: 0 };
 
 describe("dex:v3 contract", () => {
@@ -41,11 +46,15 @@ describe("dex:v3 contract", () => {
   });
 
   it("reads each family's record back", () => {
-    for (const record of [v2, solidly, v3, v4]) expect(parsePool(JSON.stringify(record))).toEqual(record as never);
+    for (const record of [v2, solidly, solidlyV1, camelot, v3, algebra, algebraCompressed, v4]) expect(parsePool(JSON.stringify(record))).toEqual(record as never);
   });
 
-  it("refuses a solidly record without its curve or fee, so it is never read as a Uniswap pair", () => {
-    for (const value of [{ ...solidly, stable: undefined }, { ...solidly, stable: 1 }, { ...solidly, feeBps: "5" }, { ...solidly, reserve1: undefined }]) {
+  it("refuses solidly, solidly-v1, and camelot records without their curve or fees", () => {
+    for (const value of [
+      { ...solidly, stable: undefined }, { ...solidly, stable: 1 }, { ...solidly, feeBps: "5" }, { ...solidly, reserve1: undefined },
+      { ...solidlyV1, stable: undefined }, { ...solidlyV1, feeBps: undefined },
+      { ...camelot, stable: undefined }, { ...camelot, fee0: undefined }, { ...camelot, fee1: "500" },
+    ]) {
       expect(parsePool(JSON.stringify(value))).toBeNull();
     }
   });
@@ -55,6 +64,7 @@ describe("dex:v3 contract", () => {
       null, "x", [], { ...v2, v: 2 }, { ...v2, reserve0: 1 }, { ...v2, reserve0: "-1" }, { ...v2, reserve0: "0x1" }, { ...v2, feeBps: undefined },
       { ...v2, token0: { address: "0x01" } }, { ...v2, family: "v5" }, { ...v3, fee: undefined }, { ...v3, band: undefined }, { ...v3, ticks: undefined },
       { ...v4, protocolFee: undefined }, { ...v4, sqrtPriceX96: undefined }, { ...v4, hooks: undefined },
+      { ...algebra, feeZto: undefined }, { ...algebra, feeOtz: "250" }, { ...algebra, tickStepMode: "unknown" },
     ];
     for (const value of refused) expect(parsePool(JSON.stringify(value))).toBeNull();
     expect(parsePool(null)).toBeNull();

@@ -30,7 +30,7 @@ export function pairLog(options: { deployment?: DiscoveryDeployment; token0?: Ad
   const deployment = options.deployment ?? v2;
   const token0 = options.token0 ?? address(1);
   const token1 = options.token1 ?? address(2);
-  const venue = resolveV2Venue(deployment.target.protocol, "ETH");
+  const venue = resolveV2Venue(deployment.target.protocol, deployment.target.chain);
   const pair = options.pair ?? venue.protocol.pairAddress(venue.deployment, token0, token1);
   return { ...envelope(deployment, options.blockNumber), logIndex: options.logIndex ?? 0,
     topics: encodeEventTopics({ abi: [deployment.creationEvent.event], eventName: "PairCreated", args: { token0, token1 } }) as CreationLog["topics"],

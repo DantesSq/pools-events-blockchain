@@ -1,5 +1,9 @@
 import type { Address } from "viem";
+import { algebraVenueBySourceId } from "@/pools/algebra/protocols/registry";
 import { getV2Protocol, isV2ProtocolId } from "@/pools/v2/protocols/registry";
+import { v3VenueBySourceId } from "@/pools/v3/protocols/registry";
+import { underFeeCap } from "@/tracker/clmm/fee-cap";
+import type { AlgebraStream, AlgebraTrackedState } from "@/tracker/algebra/state";
 import type { TrackerDb } from "@/tracker/db/open";
 import { listPoolsByIds, tokenPairPool, type TokenPairPool } from "@/tracker/db/repositories/pools";
 import { discoveryDeployments } from "@/tracker/discovery/targets";
@@ -12,6 +16,7 @@ import type { PoolId } from "@/tracker/state/undo-journal";
 import type { TokenCatalog } from "@/tracker/tokens";
 import type { FactoryFee, FactoryFees } from "@/tracker/v2/fees/factory-fees";
 import type { V2Stream, V2TrackedState } from "@/tracker/v2/state";
+import type { V3PoolFee, V3PoolFees } from "@/tracker/v3/fees/pool-fees";
 import type { V3Stream, V3TrackedState } from "@/tracker/v3/state";
 import type { V4Stream, V4TrackedState } from "@/tracker/v4/state";
 import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
@@ -19,7 +24,7 @@ import type { NormalizedChain } from "@/types/chains";
 import { PublishConnection, SupersededError } from "./connection";
 import { CONTRACT_VERSION, type StreamId, type WireHead, type WireListedToken, type WirePool, type WireToken } from "./contract";
 import { PublishedPools, type LeftOut } from "./published-pools";
-import { listedTokens, solidlyRecord, ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
+import { algebraRecord, camelotRecord, listedTokens, solidlyRecord, solidlyV1Record, ticksPriceable, v2Priceable, v2Record, v3Record, v4Record, type PoolFacts } from "./records";
 
 /** between a failure and the next try: a Redis that hangs must not cost every step its timeout */
 const RETRY_MS = 10_000;
@@ -86,12 +91,17 @@ export class RedisPublisher {
     return this.publish(stream, head, v2Priceable, encodeV2, fees && ((poolId) => fees.get(poolId)));
   }
 
-  publishV3(stream: V3Stream, head: BlockHeader): Promise<PublishResult> {
-    return this.publish(stream, head, ticksPriceable, encodeV3);
+  /** `fees`: the v3 workflow's, for mutable-fee v3 forks. Immutable forks ignore it; mutable forks wait until read. */
+  publishV3(stream: V3Stream, head: BlockHeader, fees?: Pick<V3PoolFees, "get">): Promise<PublishResult> {
+    return this.publish(stream, head, ticksPriceable, encodeV3, fees && ((poolId) => fees.get(poolId)));
   }
 
   publishV4(stream: V4Stream, head: BlockHeader): Promise<PublishResult> {
     return this.publish(stream, head, ticksPriceable, encodeV4);
+  }
+
+  publishAlgebra(stream: AlgebraStream, head: BlockHeader): Promise<PublishResult> {
+    return this.publish(stream, head, ticksPriceable, encodeAlgebra);
   }
 
   /**
@@ -294,16 +304,35 @@ function encodeV2(facts: PoolFacts, state: V2TrackedState, pool: TokenPairPool, 
   if (!isV2ProtocolId(pool.protocol)) return undefined;
   const source = getV2Protocol(pool.protocol).fee;
   if (source.kind === "static") return v2Record(facts, state, source.bps);
-  // the factory's fee, read by the v2 workflow: no record until it is. A fee read from the pair is not tracked.
-  return source.kind === "factory-getFee" && fee ? solidlyRecord(facts, state, fee) : undefined;
+  // polled fees, read by the v2 workflow: no record until read.
+  if (!fee) return undefined;
+  if (source.kind === "factory-getFee" && "feeBps" in fee) return solidlyRecord(facts, state, fee);
+  if (source.kind === "factory-pairFee" && "feeBps" in fee) return solidlyV1Record(facts, state, fee);
+  if (source.kind === "pair-camelot" && "fee0" in fee) return camelotRecord(facts, state, fee);
+  return undefined;
 }
 
-function encodeV3(facts: PoolFacts, state: V3TrackedState, pool: TokenPairPool): WirePool | undefined {
-  return state.band && pool.tickSpacing !== null ? v3Record(facts, state, state.band, pool.tickSpacing) : undefined;
+function encodeV3(facts: PoolFacts, state: V3TrackedState, pool: TokenPairPool, polledFee: V3PoolFee | undefined): WirePool | undefined {
+  if (!state.band || pool.tickSpacing === null) return undefined;
+  const venue = v3VenueBySourceId(facts.chain as NormalizedChain, pool.sourceAddress);
+  if (!venue || venue.protocol.feeMutability === "unclassified") return undefined;
+  if (venue.protocol.feeMutability === "immutable") {
+    return v3Record(facts, state, state.band, pool.tickSpacing);
+  }
+  if (!polledFee || !underFeeCap(polledFee.fee)) return undefined;
+  return v3Record(facts, { ...state, fee: polledFee.fee }, state.band, pool.tickSpacing);
 }
 
 function encodeV4(facts: PoolFacts, state: V4TrackedState, pool: TokenPairPool): WirePool | undefined {
   return state.band && pool.tickSpacing !== null && pool.hooks !== null ? v4Record(facts, state, state.band, pool.tickSpacing, pool.hooks) : undefined;
+}
+
+function encodeAlgebra(facts: PoolFacts, state: AlgebraTrackedState, pool: TokenPairPool): WirePool | undefined {
+  if (!state.band || state.tickSpacing <= 0) return undefined;
+  if (!underFeeCap(state.feeZto) || !underFeeCap(state.feeOtz)) return undefined;
+  const venue = algebraVenueBySourceId(facts.chain as NormalizedChain, pool.sourceAddress);
+  if (!venue) return undefined;
+  return algebraRecord(facts, state, state.band, venue.protocol.tickStepMode);
 }
 
 function messageOf(error: unknown): string {

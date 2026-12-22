@@ -52,18 +52,28 @@ export function deriveV2PairAddress(
  * with `Clones.cloneDeterministic`, so the created code is an ERC-1167 minimal proxy and its hash
  * depends on the implementation address — see `solidlyCloneInitCodeHash`.
  */
-export function deriveSolidlyPoolAddress(
-  deployment: V2Deployment,
+export function deriveSolidlyPoolAddressWithHash(
+  factory: Address,
+  initCodeHash: `0x${string}`,
   tokenA: Address,
   tokenB: Address,
   stable: boolean
 ): Address {
   const [token0, token1] = sort(tokenA, tokenB);
   return getCreate2Address({
-    from: deployment.factory,
+    from: factory,
     salt: keccak256(encodePacked(["address", "address", "bool"], [token0, token1, stable])),
-    bytecodeHash: deployment.initCodeHash,
+    bytecodeHash: initCodeHash,
   });
+}
+
+export function deriveSolidlyPoolAddress(
+  deployment: V2Deployment,
+  tokenA: Address,
+  tokenB: Address,
+  stable: boolean
+): Address {
+  return deriveSolidlyPoolAddressWithHash(deployment.factory, deployment.initCodeHash, tokenA, tokenB, stable);
 }
 
 /**

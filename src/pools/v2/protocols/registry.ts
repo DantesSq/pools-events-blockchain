@@ -2,8 +2,10 @@ import type { NormalizedChain } from "@/types/chains";
 import type { V2Deployment } from "../core/types";
 import type { V2Protocol } from "./protocol";
 import { AERODROME_V2 } from "./aerodrome/protocol";
+import { CAMELOT_V2 } from "./camelot/protocol";
 import { PANCAKESWAP_V2 } from "./pancakeswap/protocol";
 import { QUICKSWAP_V2 } from "./quickswap/protocol";
+import { RAMSES_V2 } from "./ramses/protocol";
 import { SUSHISWAP_V2 } from "./sushiswap/protocol";
 import { UNISWAP_V2 } from "./uniswap/protocol";
 
@@ -24,6 +26,8 @@ export const V2_PROTOCOLS = {
   sushiswap: SUSHISWAP_V2,
   aerodrome: AERODROME_V2,
   quickswap: QUICKSWAP_V2,
+  camelot: CAMELOT_V2,
+  ramses: RAMSES_V2,
 } as const satisfies Record<string, V2Protocol>;
 
 export type V2ProtocolId = keyof typeof V2_PROTOCOLS;

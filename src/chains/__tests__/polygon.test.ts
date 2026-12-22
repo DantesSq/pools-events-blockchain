@@ -1,5 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { toEventSelector, zeroAddress, type Address } from "viem";
+import {
+  ALGEBRA_FACTORY_POOL_EVENT,
+  ALGEBRA_INTEGRAL_FEE_EVENT,
+  ALGEBRA_TICK_SPACING_EVENT,
+} from "@/pools/algebra/core/events";
+import { algebraVenueBySourceId, resolveAlgebraVenue } from "@/pools/algebra/protocols/registry";
 import { lookupRegisteredV2Factory } from "@/pools/v2/protocols/factory-index";
 import { resolveV2Venue } from "@/pools/v2/protocols/registry";
 import { UNISWAP_V2 } from "@/pools/v2/protocols/uniswap/protocol";
@@ -30,6 +36,7 @@ describe("POLYGON's contracts", () => {
       ["v2:uniswap", 49_948_178n], ["v2:sushiswap", 11_333_218n], ["v2:quickswap", 4_931_780n],
       ["v3:uniswap", 22_757_547n], ["v3:sushiswap", 41_024_971n],
       ["v4:uniswap", 66_980_384n],
+      ["algebra:quickswap-v3", 32_610_688n],
     ]);
   });
 
@@ -102,10 +109,24 @@ describe("POLYGON's contracts", () => {
       .toBe("0x15484bc239f7554e7ead77c45834c722d3f74a9b20826fdf21bbb1b026444286");
   });
 
-  it("ask the tip for ETH's events less PancakeSwap's own Swap, which no factory here emits", () => {
+  it("derive the live QuickSwap V3 (Algebra v1.8) pools on Polygon from its poolDeployer", () => {
+    const WETH: Address = "0x7ceB23fD6bC0adD59E62ac25578270cFf1b9f619";
+    const qs = resolveAlgebraVenue("quickswap-v3", "POLYGON");
+    expect(algebraVenueBySourceId("POLYGON", qs.deployment.factory)?.protocol).toBe(qs.protocol);
+    expect(qs.protocol.variant).toBe("v1.8");
+    expect(qs.protocol.tickStepMode).toBe("compressed");
+    expect(qs.protocol.poolAddress(qs.deployment, WPOL, USDC_E)).toBe("0xAE81FAc689A1b4b1e06e7ef4a2ab4CD8aC0A087D");
+    expect(qs.protocol.poolAddress(qs.deployment, WPOL, USDC)).toBe("0x6669B4706cC152F359e947BCa68E263A87c52634");
+    expect(qs.protocol.poolAddress(qs.deployment, WETH, USDC)).toBe("0xa6AeDF7c4Ed6e821E67a6BfD56FD1702aD9a9719");
+  });
+
+  it("ask the tip for ETH's events less PancakeSwap's own Swap plus QuickSwap V3's Algebra events", () => {
     const selectors = (chain: "POLYGON" | "ETH") => new Set(tipEvents(chain).map((event) => toEventSelector(event)));
     const expected = selectors("ETH");
     expect(expected.delete(toEventSelector(PANCAKE_V3_SWAP_EVENT))).toBe(true);
+    expected.add(toEventSelector(ALGEBRA_FACTORY_POOL_EVENT));
+    expected.add(toEventSelector(ALGEBRA_INTEGRAL_FEE_EVENT));
+    expected.add(toEventSelector(ALGEBRA_TICK_SPACING_EVENT));
     expect(selectors("POLYGON")).toEqual(expected);
   });
 });

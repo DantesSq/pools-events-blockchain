@@ -14,7 +14,7 @@ import type { BlockInterval } from "../logs/intervals";
  */
 export interface RegistryRecord {
   chain: NormalizedChain;
-  family: "v2" | "v3" | "v4";
+  family: "v2" | "v3" | "v4" | "algebra";
   protocol: string;
   /** factory (v2/v3) or PoolManager (v4), lowercase — half of a v4 pool's identity */
   sourceAddress: Address;

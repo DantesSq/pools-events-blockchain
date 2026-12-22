@@ -30,6 +30,7 @@ import type { MembershipUpdate } from "@/tracker/state/plan-membership";
 import { dexRedisUrl } from "@/redis/connection";
 import { RedisPublisher } from "@/redis/publisher";
 import { TokenCatalog } from "@/tracker/tokens";
+import { AlgebraWorkflow, type AlgebraStepResult } from "@/tracker/algebra/workflow";
 import { V2Workflow, type V2StepResult } from "@/tracker/v2/workflow";
 import { V3Workflow, type V3StepResult } from "@/tracker/v3/workflow";
 import { V4Workflow, type V4StepResult } from "@/tracker/v4/workflow";
@@ -66,6 +67,7 @@ export async function main(args: string[]): Promise<number> {
   let v2: V2Workflow | undefined;
   let v4: { poolManager: string; workflow: V4Workflow }[] = [];
   let v3: V3Workflow | undefined;
+  let algebra: AlgebraWorkflow | undefined;
   let cycles = 0;
   let failedCycles = 0;
   let lastCycleError: string | undefined;
@@ -74,9 +76,11 @@ export async function main(args: string[]): Promise<number> {
   let lastStep: V2StepResult | undefined;
   let lastV4Steps: { poolManager: string; step: V4StepResult; pools: number }[] = [];
   let lastV3Step: { step: V3StepResult; pools: number } | undefined;
+  let lastAlgebraStep: { step: AlgebraStepResult; pools: number } | undefined;
   let finalCheckpoint: Readonly<BlockRef> | undefined;
   const finalV4Checkpoints: { poolManager: string; cursor: Readonly<BlockRef> }[] = [];
   let finalV3Checkpoint: Readonly<BlockRef> | undefined;
+  let finalAlgebraCheckpoint: Readonly<BlockRef> | undefined;
   let failure: { message: string; kind?: string } | undefined;
   try {
     files = new ChainFiles(config, { migrate: options.migrate });
@@ -105,6 +109,7 @@ export async function main(args: string[]): Promise<number> {
         return { poolManager, workflow: new V4Workflow({ db, registry: apart, pool, tracker, config, deployment, tip, bans, blockLogs, metrics: metrics.stream(`state:v4:${poolManager}`) }) };
       });
       if (families.v3) v3 = new V3Workflow({ db, registry: apart, pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v3") });
+      if (families.algebra) algebra = new AlgebraWorkflow({ db, registry: apart, pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:algebra") });
     }
     feed?.start();
     let lastCycleAt = Number.NEGATIVE_INFINITY;
@@ -156,7 +161,17 @@ export async function main(args: string[]): Promise<number> {
             lastV3Step = { step, pools };
             console.log(`[tracker] ${config.chain} cycle ${cycles}: v3 ${step.kind}, cursor ${v3.stream?.cursor().number ?? "none"}, ${pools} pools${describeWaiting("pools" in step ? step.pools : undefined)}`);
             const head = headReached(step);
-            if (publisher && v3.stream && head) await publisher.publishV3(v3.stream, head);
+            if (publisher && v3.stream && head) await publisher.publishV3(v3.stream, head, v3.fees);
+          }
+          if (whitelist && algebra) {
+            const began = performance.now();
+            const step = await algebra.step(update, whitelist.effective());
+            stateSteps.push(timeStep(metrics.stream("state:algebra"), step, began));
+            const pools = algebra.stream?.statuses().size ?? 0;
+            lastAlgebraStep = { step, pools };
+            console.log(`[tracker] ${config.chain} cycle ${cycles}: algebra ${step.kind}, cursor ${algebra.stream?.cursor().number ?? "none"}, ${pools} pools${describeWaiting("pools" in step ? step.pools : undefined)}`);
+            const head = headReached(step);
+            if (publisher && algebra.stream && head) await publisher.publishAlgebra(algebra.stream, head);
           }
           if (stateSteps.length > 1) timeCycle(metrics.stream("runner"), stateSteps);
           // after the state steps, so it delays no pool's update; a pair it finds joins its stream on the next step
@@ -219,6 +234,10 @@ export async function main(args: string[]): Promise<number> {
         try { finalV3Checkpoint = v3.checkpointNow(); }
         catch (error) { console.error(`[tracker] final v3 checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
       }
+      if (algebra) {
+        try { finalAlgebraCheckpoint = algebra.checkpointNow(); }
+        catch (error) { console.error(`[tracker] final algebra checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
+      }
     }
     sockets = feed?.status();
     // an open connection would keep the process alive
@@ -232,7 +251,7 @@ export async function main(args: string[]): Promise<number> {
   const budget = runtime.snapshot();
   await writeFile(reportPath, JSON.stringify({ stage: "4f", startedAt,
     status: budget.stopReason ? "stopped" : failure ? "failed" : "completed", ...options, ...budget,
-    cycles, failedCycles, lastCycleError, lastCycle, lastStep, lastV4Steps, lastV3Step, tokens: tokens && { known: tokens.size, unreadable: tokens.unreadable }, published, finalCheckpoint, finalV4Checkpoints, finalV3Checkpoint, sockets, tipReads: tipRead?.status(), failure, metrics: metrics.snapshot(), endpoints: runtime.pool.stats(),
+    cycles, failedCycles, lastCycleError, lastCycle, lastStep, lastV4Steps, lastV3Step, lastAlgebraStep, tokens: tokens && { known: tokens.size, unreadable: tokens.unreadable }, published, finalCheckpoint, finalV4Checkpoints, finalV3Checkpoint, finalAlgebraCheckpoint, sockets, tipReads: tipRead?.status(), failure, metrics: metrics.snapshot(), endpoints: runtime.pool.stats(),
   }, (_key, value) => typeof value === "bigint" ? value.toString() : value, 2) + "\n");
   console.log(`[tracker] report: ${reportPath}`);
   if (budget.stopReason === "SIGINT") return 130;

@@ -10,6 +10,7 @@ import { openTrackerDb, type TrackerDb } from "@/tracker/db/open";
 import { registryDbPath, trackerDbPath } from "@/tracker/db/paths";
 import { listPoolsByTokens } from "@/tracker/db/repositories/pools";
 import { stateFamilies } from "@/tracker/runner/state-families";
+import { selectAlgebraEligible } from "@/tracker/algebra/selection";
 import { selectEligible, trackedTokens } from "@/tracker/v2/selection";
 import { selectV3Eligible } from "@/tracker/v3/selection";
 import { selectV4Eligible } from "@/tracker/v4/selection";
@@ -31,19 +32,20 @@ const VENUE_THRESHOLDS = [1, 2, 3, 4];
 // a list that is refused throws with its outcome, so the manager's own lines would only repeat it in the table
 const QUIET = { info() {}, warn() {}, error() {} };
 
-export type PoolCounts = { v2: number; v3: number; v4: number };
+export type PoolCounts = { v2: number; v3: number; v4: number; algebra?: number };
 
 /** The pools of the registry a whitelist selects, by the tracker's own rules. */
 export function countSelectedPools(db: TrackerDb, config: ChainConfig, whitelist: EffectiveWhitelist): PoolCounts {
   const { chain } = config;
-  const families = stateFamilies(chain, { v4: true, v3: true });
+  const families = stateFamilies(chain, { v4: true, v3: true, algebra: true });
   const v2Tokens = trackedTokens(whitelist);
   const v2 = selectEligible(listPoolsByTokens(db, { chain, family: "v2" }, v2Tokens), v2Tokens).size;
   const v3 = families.v3 ? selectV3Eligible(listPoolsByTokens(db, { chain, family: "v3" }, whitelist.tokens.keys()), whitelist, chain).size : 0;
   const v4Pools = families.v4.length > 0 ? listPoolsByTokens(db, { chain, family: "v4" }, whitelist.tokens.keys()) : [];
   // the registry holds lowercase addresses, the deployment a checksummed one
   const v4 = families.v4.reduce((sum, { poolManager }) => sum + selectV4Eligible(v4Pools, whitelist, poolManager.toLowerCase() as Address).size, 0);
-  return { v2, v3, v4 };
+  const algebra = families.algebra ? selectAlgebraEligible(listPoolsByTokens(db, { chain, family: "algebra" }, whitelist.tokens.keys()), whitelist, chain).size : 0;
+  return algebra > 0 ? { v2, v3, v4, algebra } : { v2, v3, v4 };
 }
 
 /** The whitelist the tracker would build from these lists, by the real manager on a database of its own. */

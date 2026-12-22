@@ -3,6 +3,8 @@ import type { ChainConfig } from "@/chains/types";
 import type { BlockRef } from "@/tracker/discovery/types";
 import type { RpcPool } from "@/tracker/providers/pool";
 import { stateFamilies } from "@/tracker/runner/state-families";
+import { algebraVenueBySourceId } from "@/pools/algebra/protocols/registry";
+import { readAlgebraSnapshot } from "@/tracker/algebra/snapshot";
 import { readV2Reserves } from "@/tracker/v2/snapshot";
 import { readV3Snapshot } from "@/tracker/v3/snapshot";
 import { readV4Snapshot } from "@/tracker/v4/snapshot";
@@ -38,7 +40,20 @@ export async function readPrices(pool: RpcPool, config: ChainConfig, pools: read
       if (price) prices.set(poolKey(entry), price);
     }
   }
-  for (const deployment of stateFamilies(config.chain, { v4: true, v3: true }).v4) {
+  const algebra = pools.filter(({ family }) => family === "algebra");
+  if (algebra.length > 0) {
+    const requests = algebra.flatMap(({ poolId, sourceAddress }) => {
+      const venue = algebraVenueBySourceId(config.chain, sourceAddress);
+      return venue ? [{ poolId, variant: venue.protocol.variant, band: BAND }] : [];
+    });
+    const { states } = await readAlgebraSnapshot(pool, config.multicall3, requests, at);
+    for (const entry of algebra) {
+      const state = states.get(entry.poolId);
+      const price = state && clmmPrice(state);
+      if (price) prices.set(poolKey(entry), price);
+    }
+  }
+  for (const deployment of stateFamilies(config.chain, { v4: true, v3: true, algebra: true }).v4) {
     const manager = deployment.poolManager.toLowerCase() as Address;
     const v4 = pools.filter(({ family, sourceAddress }) => family === "v4" && sourceAddress === manager);
     if (v4.length === 0) continue;

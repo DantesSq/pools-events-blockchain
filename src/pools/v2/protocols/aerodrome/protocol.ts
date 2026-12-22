@@ -4,6 +4,7 @@ import type { V2Protocol } from "../protocol";
 import { deriveSolidlyPoolAddress } from "../create2";
 import { AERODROME_POOL_CREATED_EVENT, AERODROME_SWAP_EVENT, AERODROME_SYNC_EVENT } from "./abi";
 import { AERODROME_V2_BASE } from "./chains/base";
+import { decodeAerodromePoolCreated } from "./events";
 
 /**
  * Aerodrome's v2 pools: a Solidly fork, so every field of `V2Protocol` differs from Uniswap's.
@@ -13,6 +14,8 @@ import { AERODROME_V2_BASE } from "./chains/base";
 export const AERODROME_V2: V2Protocol = {
   id: "aerodrome",
   flavor: "solidly",
+  countMethod: "allPoolsLength",
+  creationPoolIdArg: "pool",
 
   /**
    * `factory.getFee(pool, stable)`, in bips. Measured 2026-12-18 on 12 pools: 5, 30, 100 and 200;
@@ -22,6 +25,11 @@ export const AERODROME_V2: V2Protocol = {
   fee: { kind: "factory-getFee" },
 
   events: { swap: AERODROME_SWAP_EVENT, sync: AERODROME_SYNC_EVENT, pairCreated: AERODROME_POOL_CREATED_EVENT },
+
+  decodePairCreated(log, event = AERODROME_POOL_CREATED_EVENT) {
+    const { token0, token1, stable, pool, poolCount } = decodeAerodromePoolCreated(log, event);
+    return { token0, token1, stable, pool, pairCount: poolCount };
+  },
 
   /** No default for `stable`: leaving it out would name the volatile pool, a real pool with another price. */
   pairAddress(deployment: V2Deployment, tokenA: Address, tokenB: Address, stable?: boolean): Address {

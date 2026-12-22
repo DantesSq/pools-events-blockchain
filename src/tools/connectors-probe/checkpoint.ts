@@ -5,6 +5,7 @@ import type { BlockRef } from "@/tracker/discovery/types";
 import { stateStreamScopes } from "@/tracker/runner/state-families";
 import { normalizePoolId, normalizeStreamScope } from "@/tracker/state/scope";
 import type { StreamScope } from "@/tracker/state/types";
+import { decodeAlgebraState } from "@/tracker/algebra/state";
 import { decodeV2State } from "@/tracker/v2/state";
 import { decodeV3State } from "@/tracker/v3/state";
 import { decodeV4State } from "@/tracker/v4/state";
@@ -50,5 +51,6 @@ function statePrice(family: StreamScope["family"], json: string): PoolPrice | un
     const { reserve0, reserve1 } = decodeV2State(json);
     return v2Price(reserve0, reserve1);
   }
+  if (family === "algebra") return clmmPrice(decodeAlgebraState(json));
   return clmmPrice(family === "v3" ? decodeV3State(json) : decodeV4State(json));
 }

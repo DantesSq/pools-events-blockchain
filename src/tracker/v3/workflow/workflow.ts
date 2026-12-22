@@ -16,6 +16,7 @@ import { ReadBatches } from "../../state/read-batches";
 import { RegistryPools } from "../../state/registry-pools";
 import type { PoolId } from "../../state/undo-journal";
 import type { EffectiveWhitelist } from "../../whitelist/manager";
+import { V3PoolFees } from "../fees/pool-fees";
 import { updateTrackedV3Pools, type V3PoolsUpdate } from "../selection";
 import { createV3Poller, createV3Stream, encodeV3State, v3StateEvents, type V3Poller, type V3Stream } from "../state";
 import { restoreV3Stream } from "./restore";
@@ -35,7 +36,7 @@ export type V3WorkflowOptions = {
   registry?: TrackerDb;
   pool: RpcPool;
   tracker: HeadTracker;
-  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3" | "poolReadsPerStep">;
+  config: Pick<ChainConfig, "chain" | "reorgDepth" | "getLogs" | "stateGapThresholdBlocks" | "checkpointIntervalBlocks" | "multicall3" | "poolReadsPerStep"> & { blockTimeMs?: number };
   tip?: Pick<TipPools, "pools">;
   /** the ban list (D65): its pools are asked for on every step, so a ban or its lifting shows on the next one */
   bans?: Pick<BanList, "pools">;
@@ -53,6 +54,8 @@ export class V3Workflow {
   private readonly options: V3WorkflowOptions;
   private readonly checkpointEvery: bigint;
   private readonly registry: RegistryPools;
+  /** live polled fees for mutable-fee v3 protocols; outlives a replaced stream */
+  readonly fees: V3PoolFees;
   private tracked: Tracked | undefined;
   private lastSaved: Readonly<BlockRef> | undefined;
   private stepping = false;
@@ -68,6 +71,7 @@ export class V3Workflow {
     this.checkpointEvery = BigInt(interval);
     this.registry = new RegistryPools({ registry: options.registry ?? options.db, copy: options.registry && options.db,
       scope: { chain: options.config.chain, family: "v3" }, tip: options.tip });
+    this.fees = new V3PoolFees({ pool: options.pool, config: options.config });
   }
 
   get stream(): V3Stream | undefined {
@@ -159,6 +163,7 @@ export class V3Workflow {
     const { leftOut } = tracked.batches;
     if (recheck) this.uninitialized = new Set([...pools.uninitialized, ...[...this.uninitialized].filter((poolId) => leftOut.has(poolId))]);
     else for (const poolId of pools.uninitialized) this.uninitialized.add(poolId);
+    await this.fees.update(tracked.stream.statuses().keys(), () => this.registry.byTokens(whitelist.tokens.keys()), tracked.stream.cursor());
     return pools;
   }
 

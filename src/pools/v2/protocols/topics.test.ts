@@ -29,6 +29,20 @@ describe("v2 event topic0s", () => {
     expect(toEventSelector(events.pairCreated)).toBe("0x2128d88d14c80cb081c1252a5acff7a264671bf199ce226b53788fb26065005e");
   });
 
+  it("camelot: Sync, Swap and PairCreated hash to the canonical UniswapV2 topics", () => {
+    const { events } = V2_PROTOCOLS.camelot;
+    expect(toEventSelector(events.sync)).toBe(SYNC);
+    expect(toEventSelector(events.pairCreated)).toBe(PAIR_CREATED);
+    expect(toEventSelector(events.swap)).toBe("0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822");
+  });
+
+  it("ramses: Solidly Sync, canonical UniV2 Swap, and Solidly v1 PairCreated (non-indexed stable)", () => {
+    const { events } = V2_PROTOCOLS.ramses;
+    expect(toEventSelector(events.sync)).toBe("0xcf2aa50876cdfbb541206f89af0ee78d44a2abf8d328e37fa4917f982149848a");
+    expect(toEventSelector(events.swap)).toBe("0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822");
+    expect(toEventSelector(events.pairCreated)).toBe("0xc4805696c66d7cf352fc1d6bb633ad5ee82f6cb577c453024b6e0eb8306c6fc9");
+  });
+
   it("covers every registered venue", () => {
     expect(allV2Venues().length).toBeGreaterThan(0);
   });

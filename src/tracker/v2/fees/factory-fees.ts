@@ -1,6 +1,8 @@
-import type { Address } from "viem";
+import type { Address, ContractFunctionParameters } from "viem";
 import type { ChainConfig } from "@/chains/types";
 import { AERODROME_FACTORY_ABI } from "@/pools/v2/protocols/aerodrome/abi";
+import { CAMELOT_V2_PAIR_ABI } from "@/pools/v2/protocols/camelot/abi";
+import { RAMSES_V2_FACTORY_ABI } from "@/pools/v2/protocols/ramses/abi";
 import { allV2Venues, type V2Venue } from "@/pools/v2/protocols/registry";
 import { solidlyStableOf } from "@/pools/v2/protocols/solidly-stable";
 import type { TokenPairPool } from "../../db/repositories/pools";
@@ -12,16 +14,35 @@ import type { PoolId } from "../../state/undo-journal";
 /** the user's choice, 2026-12-18: a fee is read once a minute, and no fee log is followed */
 const FEE_READ_INTERVAL_MS = 60_000;
 
-/** What a pool's record needs that no `Sync` carries. The object is replaced only when a value changes, so its identity tells a change. */
-export type FactoryFee = Readonly<{ stable: boolean; feeBps: number }>;
+/** Solidly v2 (Aerodrome) and Solidly v1 (Ramses V2): curve flag + fee in bips out of 10,000. */
+export type SolidlyFee = Readonly<{ stable: boolean; feeBps: number }>;
+/** Camelot V2: per-pair `stableSwap` curve flag + directional fees out of 100,000 (`token0FeePercent`, `token1FeePercent`). */
+export type CamelotFee = Readonly<{ stable: boolean; fee0: number; fee1: number }>;
 
-type Subject = { factory: Address; stable: boolean };
+/** What a pool's record needs that no `Sync` carries. Replaced only when a value changes, so object identity tells a change. */
+export type FactoryFee = SolidlyFee | CamelotFee;
+
+type Subject =
+  | { kind: "factory-getFee"; factory: Address; stable: boolean }
+  | { kind: "factory-pairFee"; factory: Address; stable: boolean }
+  | { kind: "pair-camelot" };
+
+const isPolledFee = (kind: V2Venue["protocol"]["fee"]["kind"]): boolean =>
+  kind === "factory-getFee" || kind === "factory-pairFee" || kind === "pair-camelot";
+
+function sameFee(a: FactoryFee | undefined, b: FactoryFee): boolean {
+  if (!a || a.stable !== b.stable) return false;
+  if ("feeBps" in a && "feeBps" in b) return a.feeBps === b.feeBps;
+  if ("fee0" in a && "fee0" in b) return a.fee0 === b.fee0 && a.fee1 === b.fee1;
+  return false;
+}
 
 /**
- * The swap fee of the tracked pools whose factory sets it per pool (`V2FeeSource` `factory-getFee`:
- * Aerodrome). All of them are read once a minute, and a pool that has no fee yet in the cycle that
- * finds it, so a new pool or a restart does not wait for the minute. A chain without such a
- * protocol sends nothing.
+ * The swap fee (and per-pair curve flag, for Camelot V2) of tracked pools whose fee is polled
+ * periodically rather than fixed per fork (`factory-getFee`: Aerodrome, `factory-pairFee`: Ramses
+ * V2, `pair-camelot`: Camelot V2). All of them are read once a minute, and a pool that has no fee
+ * yet in the cycle that finds it, so a new pool or a restart does not wait the minute. A chain
+ * without such a protocol sends nothing.
  *
  * A fee is as of the block it was read at. A reorg below that block is not followed: a fee would
  * have to change in the lost blocks, and the next read is at most a minute away.
@@ -32,7 +53,7 @@ export class FactoryFees {
   private readonly log: Pick<Console, "warn">;
   private readonly every: bigint;
   private readonly venues: ReadonlyMap<string, V2Venue>;
-  /** null: a pool whose fee is not the factory's to tell, or whose address is neither of its pair's two */
+  /** null: a pool whose fee is static, or a Solidly pool whose address matches neither curve of its pair */
   private readonly subjects = new Map<PoolId, Subject | null>();
   private readonly fees = new Map<PoolId, FactoryFee>();
   /** asked in vain since the last read of all: not asked again before the next one */
@@ -46,7 +67,7 @@ export class FactoryFees {
     this.log = log;
     this.every = BigInt(Math.max(1, Math.round(FEE_READ_INTERVAL_MS / config.blockTimeMs)));
     this.venues = new Map(allV2Venues()
-      .filter(({ protocol, deployment }) => deployment.chain === config.chain && protocol.fee.kind === "factory-getFee")
+      .filter(({ protocol, deployment }) => deployment.chain === config.chain && isPolledFee(protocol.fee.kind))
       .map((venue) => [venue.protocol.id, venue]));
   }
 
@@ -97,30 +118,74 @@ export class FactoryFees {
       const row = rows.get(poolId);
       if (!row) continue;
       const venue = this.venues.get(row.protocol);
-      const stable = venue && solidlyStableOf(venue, row.token0, row.token1, poolId);
-      if (venue && stable === undefined) this.log.warn(`[fees] ${this.config.chain}: ${poolId} is neither pool of its pair; no fee is read for it`);
-      this.subjects.set(poolId, stable === undefined ? null : { factory: row.sourceAddress, stable });
+      if (!venue) {
+        this.subjects.set(poolId, null);
+        continue;
+      }
+      const { kind } = venue.protocol.fee;
+      if (kind === "pair-camelot") {
+        this.subjects.set(poolId, { kind: "pair-camelot" });
+        continue;
+      }
+      const stable = solidlyStableOf(venue, row.token0, row.token1, poolId);
+      if (stable === undefined) {
+        this.log.warn(`[fees] ${this.config.chain}: ${poolId} is neither pool of its pair; no fee is read for it`);
+        this.subjects.set(poolId, null);
+        continue;
+      }
+      this.subjects.set(poolId, { kind: kind as "factory-getFee" | "factory-pairFee", factory: row.sourceAddress, stable });
     }
   }
 
   private read(reads: readonly [PoolId, Subject][], at: Readonly<BlockRef>) {
-    return multicallAt(this.pool, this.config.multicall3, reads.map(([poolId, { factory, stable }]) =>
-      ({ address: factory, abi: AERODROME_FACTORY_ABI, functionName: "getFee", args: [poolId, stable] } as const)), at);
+    const contracts: ContractFunctionParameters[] = reads.flatMap(([poolId, subject]): ContractFunctionParameters[] => {
+      switch (subject.kind) {
+        case "factory-getFee":
+          return [{ address: subject.factory, abi: AERODROME_FACTORY_ABI, functionName: "getFee", args: [poolId, subject.stable] }];
+        case "factory-pairFee":
+          return [{ address: subject.factory, abi: RAMSES_V2_FACTORY_ABI, functionName: "pairFee", args: [poolId] }];
+        case "pair-camelot":
+          return [
+            { address: poolId, abi: CAMELOT_V2_PAIR_ABI, functionName: "stableSwap" },
+            { address: poolId, abi: CAMELOT_V2_PAIR_ABI, functionName: "getReserves" },
+          ];
+      }
+    });
+    return multicallAt(this.pool, this.config.multicall3, contracts, at);
   }
 
-  private apply(reads: readonly [PoolId, Subject][], answers: Awaited<ReturnType<FactoryFees["read"]>>, all: boolean): void {
+  private apply(reads: readonly [PoolId, Subject][], answers: readonly { status: string; result?: unknown }[], all: boolean): void {
     if (all) this.failed = new Set();
-    for (const [index, [poolId, { stable }]] of reads.entries()) {
-      const answer = answers[index]!;
-      // below 10,000 is all the curve takes; the factory answers 0 for a pool it has made free
-      if (answer.status !== "success" || answer.result >= 10_000n) {
+    let offset = 0;
+    for (const [poolId, subject] of reads) {
+      let next: FactoryFee | undefined;
+      if (subject.kind === "pair-camelot") {
+        const stableAnswer = answers[offset]!;
+        const reservesAnswer = answers[offset + 1]!;
+        offset += 2;
+        if (stableAnswer.status === "success" && reservesAnswer.status === "success" && typeof stableAnswer.result === "boolean" && Array.isArray(reservesAnswer.result)) {
+          const fee0 = Number(reservesAnswer.result[2]);
+          const fee1 = Number(reservesAnswer.result[3]);
+          if (Number.isInteger(fee0) && Number.isInteger(fee1) && fee0 >= 0 && fee0 < 100_000 && fee1 >= 0 && fee1 < 100_000) {
+            next = { stable: stableAnswer.result, fee0, fee1 };
+          }
+        }
+      } else {
+        const answer = answers[offset]!;
+        offset += 1;
+        // below 10,000 is all the curve takes; the factory answers 0 for a pool it has made free
+        if (answer.status === "success" && typeof answer.result === "bigint" && answer.result >= 0n && answer.result < 10_000n) {
+          next = { stable: subject.stable, feeBps: Number(answer.result) };
+        }
+      }
+
+      if (!next) {
         // no fee is safer than the last one: the pool's record is withdrawn until a read gives one
         this.fees.delete(poolId);
         this.failed.add(poolId);
         continue;
       }
-      const feeBps = Number(answer.result);
-      if (this.fees.get(poolId)?.feeBps !== feeBps) this.fees.set(poolId, { stable, feeBps });
+      if (!sameFee(this.fees.get(poolId), next)) this.fees.set(poolId, next);
     }
   }
 }

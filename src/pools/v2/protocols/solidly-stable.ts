@@ -7,8 +7,11 @@ import type { V2Venue } from "./registry";
  * pool is no default, it is another pool with another price.
  */
 export function solidlyStableOf(venue: V2Venue, token0: Address, token1: Address, pool: Address): boolean | undefined {
-  const address = pool.toLowerCase();
-  if (venue.protocol.pairAddress(venue.deployment, token0, token1, false).toLowerCase() === address) return false;
-  if (venue.protocol.pairAddress(venue.deployment, token0, token1, true).toLowerCase() === address) return true;
+  const address = pool.toLowerCase() as Address;
+  const matches = venue.protocol.matchesPairAddress
+    ? (stable: boolean) => venue.protocol.matchesPairAddress!(venue.deployment, token0, token1, address, stable)
+    : (stable: boolean) => venue.protocol.pairAddress(venue.deployment, token0, token1, stable).toLowerCase() === address;
+  if (matches(false)) return false;
+  if (matches(true)) return true;
   return undefined;
 }

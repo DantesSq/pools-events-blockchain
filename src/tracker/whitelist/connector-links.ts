@@ -6,6 +6,8 @@ import type { TrackerDb } from "../db/open";
 import { listPoolsTouching, tokensOnMorePoolsThan, type TokenPairPool } from "../db/repositories/pools";
 import { stateFamilies } from "../runner/state-families";
 import { streamIdOf } from "@/redis/publisher";
+import { selectAlgebraEligible } from "../algebra/selection";
+import { algebraStreamScope } from "../algebra/state";
 import { selectEligible, trackedTokens } from "../v2/selection";
 import { v2StreamScope } from "../v2/state";
 import { selectV3Eligible } from "../v3/selection";
@@ -14,7 +16,7 @@ import { selectV4Eligible } from "../v4/selection";
 import { v4StreamScope } from "../v4/state";
 import type { EffectiveWhitelist } from "./manager";
 
-export type Family = "v2" | "v3" | "v4";
+export type Family = "v2" | "v3" | "v4" | "algebra";
 export type FamilyPool = TokenPairPool & { family: Family };
 
 /**
@@ -83,18 +85,19 @@ export function poolsTouching(db: TrackerDb, config: ChainConfig, tokens: Iterab
 
 /** The pools the tracker would follow under this whitelist, by each family's own rule, the ban list's left out (D65). */
 export function eligiblePools(pools: readonly FamilyPool[], whitelist: EffectiveWhitelist, config: ChainConfig, bans?: Pick<BanList, "pools">): FamilyPool[] {
-  const { v4 } = stateFamilies(config.chain, { v4: true, v3: true });
+  const { v4 } = stateFamilies(config.chain, { v4: true, v3: true, algebra: true });
   const { chain } = config;
   const v2 = selectEligible(pools.filter(({ family }) => family === "v2"), trackedTokens(whitelist), bans?.pools(streamIdOf(v2StreamScope(chain))));
   const v3 = selectV3Eligible(pools.filter(({ family }) => family === "v3"), whitelist, chain, bans?.pools(streamIdOf(v3StreamScope(chain))));
+  const algebra = selectAlgebraEligible(pools.filter(({ family }) => family === "algebra"), whitelist, chain, bans?.pools(streamIdOf(algebraStreamScope(chain))));
   const v4Pools = pools.filter(({ family }) => family === "v4");
   // the registry holds lowercase addresses, the deployment a checksummed one
   const managers = v4.map(({ poolManager }) => poolManager.toLowerCase() as Address);
   const v4Ids = new Set(managers.flatMap((manager) => [...selectV4Eligible(v4Pools, whitelist, manager, bans?.pools(streamIdOf(v4StreamScope(chain, manager)))).keys()]));
-  return pools.filter(({ family, poolId }) => family === "v2" ? v2.has(poolId) : family === "v3" ? v3.has(poolId) : v4Ids.has(poolId));
+  return pools.filter(({ family, poolId }) => family === "v2" ? v2.has(poolId) : family === "v3" ? v3.has(poolId) : family === "algebra" ? algebra.has(poolId) : v4Ids.has(poolId));
 }
 
 function familiesOf(config: ChainConfig): Family[] {
-  const { v4, v3 } = stateFamilies(config.chain, { v4: true, v3: true });
-  return ["v2", ...(v3 ? ["v3" as const] : []), ...(v4.length > 0 ? ["v4" as const] : [])];
+  const { v4, v3, algebra } = stateFamilies(config.chain, { v4: true, v3: true, algebra: true });
+  return ["v2", ...(v3 ? ["v3" as const] : []), ...(algebra ? ["algebra" as const] : []), ...(v4.length > 0 ? ["v4" as const] : [])];
 }

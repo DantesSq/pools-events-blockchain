@@ -175,4 +175,72 @@ describe("factory fees", () => {
     expect(x.t.multicallCalls).toEqual([]);
     expect(x.fees.get(VOLATILE)).toBeUndefined();
   });
+
+  it("on Arbitrum polls Ramses V2 pairFee (resolving historical CREATE2 hashes) and Camelot V2 stableSwap + directional getReserves in one multicall", async () => {
+    const arbWeth: Address = "0x82af49447d8a07e3bd95bd0d56f35241523fbab1";
+    const arbUsdc: Address = "0xaf88d065e77c8cc2239327c5edb3a432268e5831";
+    const arbUsdce: Address = "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8";
+    const { deployment: ramses } = resolveV2Venue("ramses", "ARBITRUM");
+    const { deployment: camelot } = resolveV2Venue("camelot", "ARBITRUM");
+    const ramsesFactory = ramses.factory.toLowerCase() as Address;
+    const camelotFactory = camelot.factory.toLowerCase() as Address;
+    // historical Ramses WETH/USDC volatile & USDC/USDC.e stable
+    const ramsesV: Address = "0xea8cb16d47310d0f8c04a81ba1c6b000696ddbf9";
+    const ramsesS: Address = "0x689101f121ce1db8cdcbcf0d1e0311522c461159";
+    const camelotV: Address = "0x54b26faf3671677c19f70c4b879a6f7b898f732c";
+    const camelotS: Address = "0xc1ad239594c165bd4d8847d281232172a4520818";
+
+    const arbRows: TokenPairPool[] = [
+      { poolId: ramsesV, sourceAddress: ramsesFactory, protocol: "ramses", token0: arbWeth, token1: arbUsdc, tickSpacing: null, hooks: null, fee: null },
+      { poolId: ramsesS, sourceAddress: ramsesFactory, protocol: "ramses", token0: arbUsdc, token1: arbUsdce, tickSpacing: null, hooks: null, fee: null },
+      { poolId: camelotV, sourceAddress: camelotFactory, protocol: "camelot", token0: arbWeth, token1: arbUsdc, tickSpacing: null, hooks: null, fee: null },
+      { poolId: camelotS, sourceAddress: camelotFactory, protocol: "camelot", token0: arbUsdc, token1: arbUsdce, tickSpacing: null, hooks: null, fee: null },
+    ];
+
+    const t = chainHarness(branch(1));
+    const asked: MulticallQuery[] = [];
+    let camFee0 = 300;
+    let camFee1 = 500;
+    t.onMulticall((query) => {
+      asked.push(query);
+      return query.contracts.map(({ address, functionName, args }) => {
+        if (functionName === "pairFee") {
+          const p = (args![0] as string).toLowerCase();
+          return { status: "success", result: p === ramsesV ? 30n : 5n };
+        }
+        if (functionName === "stableSwap") return { status: "success", result: address.toLowerCase() === camelotS };
+        if (functionName === "getReserves") {
+          return address.toLowerCase() === camelotS
+            ? { status: "success", result: [100n, 100n, 1, 1] }
+            : { status: "success", result: [100n, 200n, camFee0, camFee1] };
+        }
+        return { status: "failure", error: new Error("unexpected") };
+      });
+    });
+
+    const fees = new FactoryFees({
+      pool: t.pool, config: { chain: "ARBITRUM", multicall3: t.config.multicall3, blockTimeMs: 300 },
+    });
+    await fees.update([ramsesV, ramsesS, camelotV, camelotS], () => arbRows, at(1_000n));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.contracts.map(({ address, functionName, args }) => [address.toLowerCase(), functionName, ...(args ?? [])])).toEqual([
+      [ramsesFactory, "pairFee", ramsesV],
+      [ramsesFactory, "pairFee", ramsesS],
+      [camelotV, "stableSwap"],
+      [camelotV, "getReserves"],
+      [camelotS, "stableSwap"],
+      [camelotS, "getReserves"],
+    ]);
+    expect(fees.get(ramsesV)).toEqual({ stable: false, feeBps: 30 });
+    expect(fees.get(ramsesS)).toEqual({ stable: true, feeBps: 5 });
+    expect(fees.get(camelotV)).toEqual({ stable: false, fee0: 300, fee1: 500 });
+    expect(fees.get(camelotS)).toEqual({ stable: true, fee0: 1, fee1: 1 });
+
+    // unchanged Camelot fee preserves object identity; out-of-range fee (>= 100_000) withdraws the record
+    const camSObj = fees.get(camelotS);
+    camFee0 = 100_000;
+    await fees.update([ramsesV, ramsesS, camelotV, camelotS], () => arbRows, at(1_200n));
+    expect(fees.get(camelotS)).toBe(camSObj);
+    expect(fees.get(camelotV)).toBeUndefined();
+  });
 });

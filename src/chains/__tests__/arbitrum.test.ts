@@ -1,7 +1,20 @@
 import { describe, expect, it } from "bun:test";
 import { toEventSelector, zeroAddress, type Address } from "viem";
+import {
+  ALGEBRA_FACTORY_POOL_EVENT,
+  ALGEBRA_INTEGRAL_BURN_EVENT,
+  ALGEBRA_INTEGRAL_FEE_EVENT,
+  ALGEBRA_INTEGRAL_PLUGIN_CONFIG_EVENT,
+  ALGEBRA_INTEGRAL_PLUGIN_EVENT,
+  ALGEBRA_INTEGRAL_SWAP_EVENT,
+  ALGEBRA_TICK_SPACING_EVENT,
+  ALGEBRA_V19_FEE_EVENT,
+} from "@/pools/algebra/core/events";
+import { algebraVenueBySourceId, resolveAlgebraVenue } from "@/pools/algebra/protocols/registry";
 import { lookupRegisteredV2Factory } from "@/pools/v2/protocols/factory-index";
 import { resolveV2Venue } from "@/pools/v2/protocols/registry";
+import { solidlyStableOf } from "@/pools/v2/protocols/solidly-stable";
+import { RAMSES_V2_PAIR_CREATED_EVENT, RAMSES_V2_SYNC_EVENT } from "@/pools/v2/protocols/ramses/abi";
 import { venuePoolKeys, venueTickSpacingFor } from "@/pools/v3/protocols/protocol";
 import { resolveV3Venue, v3VenueBySourceId } from "@/pools/v3/protocols/registry";
 import { deriveV4PoolId } from "@/pools/v4/core/pool-id";
@@ -19,14 +32,19 @@ import { ARBITRUM } from "../arbitrum";
 
 const WETH: Address = "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1";
 const USDC: Address = "0xaf88d065e77c8cC2239327C5EDb3A432268e5831";
+const USDC_E: Address = "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8";
+const WSTLINK: Address = "0x3106E2e148525b3DB36795b04691D444c24972fB";
 
 describe("ARBITRUM's contracts", () => {
-  it("are discovered from the first blocks proven on chain on 2026-12-20, two of them before Nitro", () => {
+  it("are discovered from the first blocks proven on chain, two of them before Nitro", () => {
     const found = discoveryDeployments("ARBITRUM").map(({ target, deployBlock }) => [`${target.family}:${target.protocol}`, deployBlock]);
     expect(found).toEqual([
       ["v2:uniswap", 150_442_611n], ["v2:pancakeswap", 101_022_992n], ["v2:sushiswap", 70n],
+      ["v2:camelot", 35_061_163n], ["v2:ramses", 69_820_005n],
       ["v3:uniswap", 165n], ["v3:sushiswap", 75_998_697n], ["v3:pancakeswap", 101_028_949n],
+      ["v3:ramses-v2", 90_593_047n], ["v3:ramses", 420_275_313n],
       ["v4:uniswap", 297_842_872n],
+      ["algebra:camelot-v3", 101_163_738n], ["algebra:camelot-v4", 391_829_824n],
     ]);
   });
 
@@ -55,14 +73,27 @@ describe("ARBITRUM's contracts", () => {
     expect(logs.filter(({ measured }) => measured.maxLogsRangeByDenseTopic < ARBITRUM.getLogs.maxRange)).toEqual([]);
   });
 
-  it("derive the WETH/USDC pair each v2 factory's getPair returned at block 535,046,335", () => {
-    const pair = (protocol: string) => {
+  it("derive the WETH/USDC pair each v2 factory's getPair returned, including Camelot and Ramses historical hashes", () => {
+    const pair = (protocol: string, a: Address = USDC, b: Address = WETH) => {
       const venue = resolveV2Venue(protocol, "ARBITRUM");
-      return venue.protocol.pairAddress(venue.deployment, USDC, WETH);
+      return venue.protocol.pairAddress(venue.deployment, a, b);
     };
     expect(pair("uniswap")).toBe("0xF64Dfe17C8b87F012FCf50FbDA1D62bfA148366a");
     expect(pair("sushiswap")).toBe("0x57b85FEf094e10b5eeCDF350Af688299E9553378");
     expect(pair("pancakeswap")).toBe("0xA59bd260F9707EA44551c510F714cCD482Ec75D8");
+    expect(pair("camelot")).toBe("0x54B26fAf3671677C19F70c4B879A6f7B898F732c");
+    expect(pair("camelot", WSTLINK, USDC_E)).toBe("0x11Ab36a590Bb770DD5a9eefF06Aa229fA4E31B02");
+    expect(pair("camelot", USDC, USDC_E)).toBe("0xc1ad239594c165bd4D8847D281232172a4520818");
+
+    const ramses = resolveV2Venue("ramses", "ARBITRUM");
+    // current pairCodeHash: USDC/USDC.e volatile
+    expect(ramses.protocol.pairAddress(ramses.deployment, USDC, USDC_E, false)).toBe("0x527e4d3809B984C9a0903364a8c3905078ce1193");
+    // historical pairCodeHashes: resolved by solidlyStableOf across all factory upgrades
+    expect(solidlyStableOf(ramses, WETH, USDC, "0xEA8Cb16d47310D0f8c04A81BA1c6B000696dDbF9")).toBe(false);
+    expect(solidlyStableOf(ramses, WETH, USDC_E, "0x5513a48F3692Df1d9C793eeaB1349146B2140386")).toBe(false);
+    expect(solidlyStableOf(ramses, USDC, USDC_E, "0x689101f121cE1Db8CDCBCf0D1E0311522C461159")).toBe(true);
+    expect(resolveV2Venue("camelot", "ARBITRUM").protocol.fee).toEqual({ kind: "pair-camelot" });
+    expect(ramses.protocol.fee).toEqual({ kind: "factory-pairFee" });
   });
 
   it("tell SushiSwap's factory here from the same address on POLYGON, and PancakeSwap's 0.25% from the others' 0.30%", () => {
@@ -95,6 +126,15 @@ describe("ARBITRUM's contracts", () => {
       "0x7fCDC35463E3770c2fB992716Cd070B63540b947", "0xd9e2a1a61B6E61b275cEc326465d417e52C1b95c",
       "0xb3d494d53aAC707c469318f15cFd5d7857a61388", "0xbeDB464EF776FE208e3F2B5C0BAFBe7983eF49dB",
     ]);
+
+    const ramsesV2 = resolveV3Venue("ramses-v2", "ARBITRUM");
+    expect(venuePoolKeys(ramsesV2)).toEqual([50, 100, 250, 500, 3000, 10000]);
+    expect(ramsesV2.protocol.feeReadMethod).toBe("currentFee");
+
+    const ramsesV3 = resolveV3Venue("ramses", "ARBITRUM");
+    expect(venuePoolKeys(ramsesV3)).toEqual([1, 5, 10, 50, 100]);
+    expect(ramsesV3.protocol.poolAddress(ramsesV3.deployment, USDC, USDC_E, 1)).toBe("0xA53D33E543A3831C49e10CF5f97F12bc754F77C8");
+    expect(ramsesV3.protocol.poolAddress(ramsesV3.deployment, WETH, USDC, 100)).toBe("0xA9e604D04b959b973E306103DD4C5312BF2c7f9E");
   });
 
   it("name the PoolManager whose first Initialize log, in block 298,076,243, carried this pool id", () => {
@@ -103,9 +143,40 @@ describe("ARBITRUM's contracts", () => {
       .toBe("0xc9bc8043294146424a4e4607d8ad837d6a659142822bbaaabc83bb57e7447461");
   });
 
-  it("ask the tip for ETH's events and no other: no protocol here brings a topic of its own", () => {
+  it("derive the live Camelot V3 (Algebra 1.9) and Camelot V4 (Algebra Integral) pool addresses from their poolDeployers", () => {
+    const ARB: Address = "0x912CE59144191C1204E64559FE8253a0e49E6548";
+    const USDT: Address = "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9";
+    const v3 = resolveAlgebraVenue("camelot-v3", "ARBITRUM");
+    expect(algebraVenueBySourceId("ARBITRUM", v3.deployment.factory)?.protocol).toBe(v3.protocol);
+    expect(v3.protocol.tickStepMode).toBe("raw-bitmap");
+    expect(v3.protocol.poolAddress(v3.deployment, WETH, USDC)).toBe("0xB1026b8e7276e7AC75410F1fcbbe21796e8f7526");
+    expect(v3.protocol.poolAddress(v3.deployment, WETH, USDT)).toBe("0x7CcCBA38E2D959fe135e79AEBB57CCb27B128358");
+    expect(v3.protocol.poolAddress(v3.deployment, WETH, ARB)).toBe("0xe51635ae8136aBAc44906A8f230C2D235E9c195F");
+
+    const v4 = resolveAlgebraVenue("camelot-v4", "ARBITRUM");
+    expect(algebraVenueBySourceId("ARBITRUM", v4.deployment.factory)?.protocol).toBe(v4.protocol);
+    expect(v4.protocol.tickStepMode).toBe("linked-list");
+    expect(v4.protocol.poolAddress(v4.deployment, WETH, USDC)).toBe("0x20CdEA535dcF2B93BcE5e4dB8786Ac5163E28d81");
+    expect(v4.protocol.poolAddress(v4.deployment, WETH, ARB)).toBe("0xeE9C3Bc28c325fB82e78fa68E3C6e521240433E5");
+    expect(v4.protocol.poolAddress(v4.deployment, USDC, USDT)).toBe("0x429bD73Fe6e0342C2181ae107122487A59d44c25");
+  });
+
+  it("ask the tip for ETH's events plus Ramses V2's and Algebra's distinct events", () => {
     const selectors = (chain: "ARBITRUM" | "ETH") => new Set(tipEvents(chain).map((event) => toEventSelector(event)));
-    expect(selectors("ARBITRUM")).toEqual(selectors("ETH"));
+    const expected = new Set([
+      ...selectors("ETH"),
+      toEventSelector(RAMSES_V2_SYNC_EVENT),
+      toEventSelector(RAMSES_V2_PAIR_CREATED_EVENT),
+      toEventSelector(ALGEBRA_FACTORY_POOL_EVENT),
+      toEventSelector(ALGEBRA_V19_FEE_EVENT),
+      toEventSelector(ALGEBRA_TICK_SPACING_EVENT),
+      toEventSelector(ALGEBRA_INTEGRAL_SWAP_EVENT),
+      toEventSelector(ALGEBRA_INTEGRAL_BURN_EVENT),
+      toEventSelector(ALGEBRA_INTEGRAL_FEE_EVENT),
+      toEventSelector(ALGEBRA_INTEGRAL_PLUGIN_EVENT),
+      toEventSelector(ALGEBRA_INTEGRAL_PLUGIN_CONFIG_EVENT),
+    ]);
+    expect(selectors("ARBITRUM")).toEqual(expected);
   });
 });
 

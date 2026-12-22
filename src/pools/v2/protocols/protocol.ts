@@ -1,6 +1,15 @@
 import type { AbiEvent, Address } from "viem";
 import type { NormalizedChain } from "@/types/chains";
 import type { V2Deployment } from "../core/types";
+import type { EventLog } from "./univ2-events";
+
+export type DecodedV2Creation = {
+  token0: Address;
+  token1: Address;
+  pool: Address;
+  pairCount: bigint;
+  stable?: boolean;
+};
 
 /**
  * THE extension point. Adding a v2 fork means writing one of these plus a file per chain — no new
@@ -26,18 +35,32 @@ export interface V2Protocol {
    * Which family of v2 this is, and therefore which curve, which salt and which ABIs apply.
    *
    * THE DISCRIMINATOR
-   * This single field drives four things that must agree:
+   * This single field drives the core structural differences:
    *   `univ2`   — `x·y=k`, salt = keccak(packed(token0,token1)),        router takes `address[] path`
    *   `solidly` — two curves + a `stable` flag, salt includes `stable`, router takes `Route[]`
-   *
-
-   *   univ2    `swapExactTokensForTokens(uint,uint,address[] path,address,uint)`
-   *            `addLiquidity(tokenA,tokenB,aDes,bDes,aMin,bMin,to,deadline)`
-   *   solidly  `swapExactTokensForTokens(uint,uint,Route[] routes,address,uint)` where
-   *            `Route = {from,to,stable,factory}`
-   *            `addLiquidity(tokenA,tokenB,BOOL stable,aDes,bDes,aMin,bMin,to,deadline)`
+   *   `camelot` — single pair per token pair (UniV2 salt & PairCreated), mutable per-pair `stableSwap()`
+   *               and directional fees out of 100,000 (`token0FeePercent`/`token1FeePercent`)
    */
-  readonly flavor: "univ2" | "solidly";
+  readonly flavor: "univ2" | "solidly" | "camelot";
+
+  /** Factory pool-count view selector. Default: `"allPairsLength"`. Aerodrome uses `"allPoolsLength"`. */
+  readonly countMethod?: "allPairsLength" | "allPoolsLength";
+
+  /** Arg name in `events.pairCreated` holding the new pool's address. Default: `"pair"`. Aerodrome uses `"pool"`. */
+  readonly creationPoolIdArg?: "pair" | "pool";
+
+  /**
+   * Protocol-specific creation-log decoder. Optional: defaults to `decodePairCreated` for `univ2` / `camelot`.
+   * Required for Solidly forks (Aerodrome indexes `stable` in `PoolCreated`; Ramses keeps `stable` unindexed in `PairCreated`).
+   */
+  decodePairCreated?(log: EventLog, event?: AbiEvent): DecodedV2Creation;
+
+  /**
+   * Checks whether `pool` matches this deployment's offline CREATE2 derivation. Optional: defaults to
+   * comparing `pairAddress(...)` directly. Override for upgradeable factories (e.g. Ramses V2) whose
+   * older pairs were created under earlier `historicalInitCodeHashes`.
+   */
+  matchesPairAddress?(deployment: V2Deployment, tokenA: Address, tokenB: Address, pool: Address, stable?: boolean): boolean;
 
   /**
    * WHERE the swap fee comes from. See `V2FeeSource` — this is the biggest structural difference
@@ -126,4 +149,14 @@ export type V2FeeSource =
    * `stableFee()`/`volatileFee()` are NOT a fallback: they are what a NEW pool is created with and
    * say nothing about an existing one. This layer never substitutes them for a real read.
    */
-  | { readonly kind: "factory-getFee" };
+  | { readonly kind: "factory-getFee" }
+  /**
+   * PER PAIR, read from `factory.pairFee(pair)` in bips (out of 10,000), on Solidly v1 forks
+   * (Ramses V2 on Arbitrum, where `getFee(pair, stable)` reverts).
+   */
+  | { readonly kind: "factory-pairFee" }
+  /**
+   * PER PAIR, read from `pair.stableSwap()` and 4-value `pair.getReserves()` returning directional
+   * fees `(token0FeePercent, token1FeePercent)` out of 100,000 (Camelot V2 on Arbitrum).
+   */
+  | { readonly kind: "pair-camelot" };

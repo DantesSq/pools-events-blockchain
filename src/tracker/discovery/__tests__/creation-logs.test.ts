@@ -1,12 +1,13 @@
 import { describe, expect, it } from "bun:test";
-import { zeroAddress, type Address } from "viem";
+import { encodeAbiParameters, encodeEventTopics, getAddress, zeroAddress, type Address, type Hex } from "viem";
+import { RAMSES_V2_PAIR_CREATED_EVENT } from "@/pools/v2/protocols/ramses/abi";
 import { resolveV2Venue } from "@/pools/v2/protocols/registry";
 import { resolveV3Venue } from "@/pools/v3/protocols/registry";
 import { DYNAMIC_FEE_FLAG } from "@/pools/v4/core/abi";
 import { BEFORE_SWAP_FLAG, BEFORE_SWAP_RETURNS_DELTA_FLAG } from "@/pools/v4/core/hooks";
 import { decodeCreationLog } from "../creation-logs";
 import type { CreationLog } from "../creation-logs/shared";
-import { discoveryDeployments } from "../targets";
+import { discoveryDeployments, findDiscoveryDeployment } from "../targets";
 import { address, aerodromeV2, hash, initializeLog, pairLog, pancakeV3, poolCreatedLog, recordedV4, solidlyPoolLog, sushiV3, v2, v3, v4 } from "./creation-fixtures";
 
 describe("creation decoder envelope", () => {
@@ -71,6 +72,76 @@ describe("Solidly creation decoder", () => {
   it("refuses an unregistered factory", () => {
     const unregistered = { ...aerodromeV2, target: { ...aerodromeV2.target, sourceAddress: address(999) } };
     expect(() => decodeCreationLog(unregistered, { ...solidlyPoolLog(), address: address(999) })).toThrow("registered Solidly factory");
+  });
+});
+
+describe("Arbitrum Camelot V2 & Ramses V2 creation decoders", () => {
+  it("decodes Camelot V2 PairCreated and checks CREATE2", () => {
+    const camelot = findDiscoveryDeployment("ARBITRUM", "v2", "camelot");
+    const decoded = decodeCreationLog(camelot, pairLog({ deployment: camelot, pairCount: 4_462n }));
+    expect(decoded.pairCount).toBe(4_462n);
+    expect(decoded.record).toMatchObject({ ...camelot.target, token0: address(1), token1: address(2), source: "logs" });
+    expect(() => decodeCreationLog(camelot, pairLog({ deployment: camelot, pair: address(999) }))).toThrow("CREATE2");
+  });
+
+  it("decodes Ramses V2 PairCreated (non-indexed stable) for both current and historical pairCodeHashes", () => {
+    const ramses = findDiscoveryDeployment("ARBITRUM", "v2", "ramses");
+    const weth: Address = "0x82af49447d8a07e3bd95bd0d56f35241523fbab1";
+    const usdc: Address = "0xaf88d065e77c8cc2239327c5edb3a432268e5831";
+    const usdce: Address = "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8";
+    const makeLog = (token0: Address, token1: Address, stable: boolean, pair: Address, pairCount: bigint): CreationLog => ({
+      address: ramses.target.sourceAddress,
+      topics: encodeEventTopics({
+        abi: [RAMSES_V2_PAIR_CREATED_EVENT],
+        eventName: "PairCreated",
+        args: { token0: getAddress(token0), token1: getAddress(token1) },
+      }) as [Hex, ...Hex[]],
+      data: encodeAbiParameters([{ type: "bool" }, { type: "address" }, { type: "uint256" }], [stable, getAddress(pair), pairCount]),
+      blockNumber: ramses.deployBlock,
+      blockHash: hash("ramses-block"),
+      transactionHash: hash("ramses-tx"),
+      transactionIndex: 0,
+      logIndex: 0,
+      removed: false,
+    });
+    // Historical WETH/USDC volatile pair (0x46eb... hash)
+    const hist = decodeCreationLog(ramses, makeLog(weth, usdc, false, "0xea8cb16d47310d0f8c04a81ba1c6b000696ddbf9", 10n));
+    expect(hist.pairCount).toBe(10n);
+    expect(hist.record.poolId).toBe("0xea8cb16d47310d0f8c04a81ba1c6b000696ddbf9");
+    // Current USDC/USDC.e volatile pair (0xa77e... hash)
+    const curr = decodeCreationLog(ramses, makeLog(usdc, usdce, false, "0x527e4d3809b984c9a0903364a8c3905078ce1193", 313n));
+    expect(curr.pairCount).toBe(313n);
+    expect(curr.record.poolId).toBe("0x527e4d3809b984c9a0903364a8c3905078ce1193");
+    // Wrong stable flag fails CREATE2
+    expect(() => decodeCreationLog(ramses, makeLog(weth, usdc, true, "0xea8cb16d47310d0f8c04a81ba1c6b000696ddbf9", 10n))).toThrow("CREATE2");
+  });
+
+  it("decodes Ramses V2 CL (fee-keyed) and Ramses V3 CL (tickSpacing-keyed, fee=null) PoolCreated logs", () => {
+    const ramsesV2CL = findDiscoveryDeployment("ARBITRUM", "v3", "ramses-v2");
+    const v2Decoded = decodeCreationLog(ramsesV2CL, poolCreatedLog({ deployment: ramsesV2CL, fee: 250, tickSpacing: 5 }));
+    expect(v2Decoded.record).toMatchObject({ ...ramsesV2CL.target, fee: 250, tickSpacing: 5, source: "logs" });
+
+    const ramsesV3CL = findDiscoveryDeployment("ARBITRUM", "v3", "ramses");
+    const usdc: Address = "0xaf88d065e77c8cc2239327c5edb3a432268e5831";
+    const usdce: Address = "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8";
+    const v3Decoded = decodeCreationLog(
+      ramsesV3CL,
+      poolCreatedLog({
+        deployment: ramsesV3CL,
+        token0: usdc,
+        token1: usdce,
+        fee: 100,
+        tickSpacing: 1,
+        pool: "0xA53D33E543A3831C49e10CF5f97F12bc754F77C8",
+      }),
+    );
+    expect(v3Decoded.record).toMatchObject({
+      ...ramsesV3CL.target,
+      poolId: "0xa53d33e543a3831c49e10cf5f97f12bc754f77c8",
+      fee: null,
+      tickSpacing: 1,
+      source: "logs",
+    });
   });
 });
 

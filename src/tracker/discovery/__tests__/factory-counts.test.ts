@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { ARBITRUM } from "@/chains/arbitrum";
 import { BASE } from "@/chains/base";
 import { ETHEREUM } from "@/chains/ethereum";
 import type { RpcPool } from "../../providers/pool";
@@ -6,7 +7,7 @@ import { readFactoryCounts } from "../factory-counts";
 import { discoveryDeployments } from "../targets";
 
 const at = 100n;
-const v2Targets = (chain: "ETH" | "BASE") => discoveryDeployments(chain).filter(({ target }) => target.family === "v2").map(({ target }) => target);
+const v2Targets = (chain: "ETH" | "BASE" | "ARBITRUM") => discoveryDeployments(chain).filter(({ target }) => target.family === "v2").map(({ target }) => target);
 
 function harness(answer: (contracts: number) => bigint[]) {
   const calls: { selector: unknown; query: { multicallAddress: string; blockNumber: bigint; allowFailure: boolean; contracts: { address: string; functionName: string }[] } }[] = [];
@@ -37,6 +38,15 @@ describe("readFactoryCounts", () => {
     await readFactoryCounts(t.pool, BASE, targets, at);
     expect(t.calls[0]!.query.contracts.map((contract) => contract.functionName)).toEqual(["allPairsLength", "allPairsLength", "allPoolsLength"]);
     expect(targets.map(({ protocol }) => protocol)).toEqual(["uniswap", "sushiswap", "aerodrome"]);
+  });
+
+  it("asks allPoolsLength only for protocols that declare it: Ramses V2 and Camelot V2 on Arbitrum both use allPairsLength", async () => {
+    const t = harness(() => [1n, 2n, 3n, 4n, 5n]);
+    const targets = v2Targets("ARBITRUM");
+    await readFactoryCounts(t.pool, ARBITRUM, targets, at);
+    expect(targets.map(({ protocol }) => protocol)).toEqual(["uniswap", "pancakeswap", "sushiswap", "camelot", "ramses"]);
+    expect(t.calls[0]!.query.contracts.map((contract) => contract.functionName))
+      .toEqual(["allPairsLength", "allPairsLength", "allPairsLength", "allPairsLength", "allPairsLength"]);
   });
 
   it("sends nothing without factories", async () => {

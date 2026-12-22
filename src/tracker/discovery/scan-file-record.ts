@@ -5,6 +5,7 @@ import { assertNever, normalizeAddress } from "./creation-logs/shared";
 import { uniV2PairRecord } from "./creation-logs/v2";
 import { registeredV3Venue, v3PoolRecord } from "./creation-logs/v3";
 import { v4PoolRecord } from "./creation-logs/v4";
+import { algebraPoolRecord, registeredAlgebraVenue } from "./creation-logs/algebra";
 import { checkedPoolKey } from "./creation-logs/v4/initialize";
 import type { DiscoveryDeployment } from "./targets";
 import type { RegistryRecord } from "./types";
@@ -25,7 +26,7 @@ export function scanRowRecord(deployment: DiscoveryDeployment, row: ScanRow): Re
     case "v2": {
       const venue = resolveV2Venue(target.protocol, target.chain);
       // a Solidly pool's address depends on `stable`, which the scan's rows do not carry
-      if (venue.protocol.flavor !== "univ2") throw new Error("Scan rows describe UniV2 pairs only");
+      if (venue.protocol.flavor === "solidly") throw new Error("Scan rows describe UniV2 pairs only");
       const { token0, token1, pool } = scanPair(row);
       return uniV2PairRecord(deployment, venue, { token0, token1, pair: pool }, row.block);
     }
@@ -41,6 +42,10 @@ export function scanRowRecord(deployment: DiscoveryDeployment, row: ScanRow): Re
       const fee = typeof row.fee === "number" && row.fee < 0 ? row.fee + UINT24_SPAN : row.fee;
       return v4PoolRecord(deployment, checkedPoolKey({ currency0: row.token0, currency1: row.token1, fee,
         tickSpacing: row.tickSpacing, hooks: row.hooks, id: row.pool }), row.block);
+    }
+    case "algebra": {
+      const venue = registeredAlgebraVenue(deployment);
+      return algebraPoolRecord(deployment, venue, scanPair(row), row.block);
     }
     default: return assertNever(family);
   }

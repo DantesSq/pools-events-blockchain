@@ -43,6 +43,12 @@ export interface V2Deployment {
    */
   initCodeHash: `0x${string}`;
   /**
+   * Earlier `pairCodeHash` values for an upgradeable factory whose older pairs were deployed under
+   * previous pair bytecode (e.g. Ramses V2 on Arbitrum). `initCodeHash` stays the current hash;
+   * offline CREATE2 checks and `solidlyStableOf` match against the full set `[initCodeHash, ...historicalInitCodeHashes]`.
+   */
+  historicalInitCodeHashes?: readonly `0x${string}`[];
+  /**
    * Solidly forks deploy pools as ERC-1167 minimal proxies (`Clones.cloneDeterministic`), so their
    * `initCodeHash` is not a constant of the protocol — it is `keccak256` of the proxy bytecode with
    * THIS implementation address embedded. Recorded so the hash above can be re-derived and audited

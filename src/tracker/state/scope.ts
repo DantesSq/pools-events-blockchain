@@ -6,7 +6,7 @@ type PoolId = RegistryRecord["poolId"];
 
 /** The one place that says how a stream is named and how its pool ids look; DB and stream agree by construction. */
 export function normalizeStreamScope(scope: StreamScope): Readonly<StreamScope> {
-  if (!["v2", "v3", "v4"].includes(scope.family) || typeof scope.stream !== "string" || !scope.stream.trim()) {
+  if (!["v2", "v3", "v4", "algebra"].includes(scope.family) || typeof scope.stream !== "string" || !scope.stream.trim()) {
     throw new Error("Invalid state stream scope");
   }
   // a v4 stream is its PoolManager; v2's chain-wide Sync stream is simply "v2"

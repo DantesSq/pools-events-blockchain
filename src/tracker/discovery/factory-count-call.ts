@@ -9,13 +9,14 @@ const FACTORY_COUNT_ABI = parseAbi([
 
 /**
  * The read of how many pools a v2 factory has created: the number its creation logs must add up to.
- * A Solidly factory names it `allPoolsLength`. Aerodrome's code has no `allPairsLength`, and a
- * call that reverts fails the whole multicall the head shares between a chain's factories.
+ * Each protocol declares its selector (`countMethod`, default `allPairsLength`): Aerodrome uses
+ * `allPoolsLength` and has no `allPairsLength`, whereas Ramses V2 (also Solidly) uses
+ * `allPairsLength` and has no `allPoolsLength`. A reverting call fails the shared multicall.
  */
 export function factoryCountCall(target: Pick<DiscoveryTarget, "chain" | "protocol" | "sourceAddress">) {
   const { protocol } = resolveV2Venue(target.protocol, target.chain);
   return {
     address: target.sourceAddress, abi: FACTORY_COUNT_ABI,
-    functionName: protocol.flavor === "solidly" ? "allPoolsLength" : "allPairsLength",
+    functionName: protocol.countMethod ?? "allPairsLength",
   } as const;
 }
