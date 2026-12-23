@@ -42,6 +42,8 @@ import type { NormalizedChain } from "@/types/chains";
  *  - v3/v4 log scans: missing pools are inserted; extra/misdated rows are retained and flagged.
  *    v3 checks each log's tier, tick spacing and CREATE2 address; no on-chain count exists, so
  *    its coverage rests on the log pages alone.
+ *  - algebra log scans: as v3's, with the CREATE2 address as the only check, since a `Pool` log
+ *    carries neither fee nor tick spacing.
  *
  * Both budgets are required. Requests count individual RPC actions (including batch members and
  * failed attempts) and subgraph or HyperSync HTTP attempts. Time and signal stops prevent new requests;
@@ -54,18 +56,24 @@ import type { NormalizedChain } from "@/types/chains";
  * Exit codes: 0 = complete, 1 = invalid invocation/setup, 2 = incomplete/failed/budget exhausted,
  * 130 = SIGINT, 143 = SIGTERM.
  */
-const usage = "usage: bun --no-env-file src/tools/discover.ts <CHAIN> <v2|v3|v4> <protocol> " +
+const FAMILIES = ["v2", "v3", "v4", "algebra"];
+const usage = `usage: bun --no-env-file src/tools/discover.ts <CHAIN> <${FAMILIES.join("|")}> <protocol> ` +
   "[--source=logs|subgraph|hypersync | --scan-file=<path>] [--rescan] [--migrate] [--max-range=<blocks>] --max-requests=<N> --max-seconds=<N>";
 const SCAN_FILE_FLAG = "--scan-file=";
 const SOURCES = ["logs", "subgraph", "hypersync"] as const;
-const HYPERSYNC_URLS: Partial<Record<NormalizedChain, string>> = { BASE: "https://base.hypersync.xyz" };
+const HYPERSYNC_URLS: Partial<Record<NormalizedChain, string>> = {
+  BASE: "https://base.hypersync.xyz",
+  // from Envio's list of networks (2026-12-23); neither has answered a request of this tool yet
+  ARBITRUM: "https://arbitrum.hypersync.xyz",
+  POLYGON: "https://polygon.hypersync.xyz",
+};
 /** how far behind the head a subgraph may be: an hour, which is 300 of ETH's blocks and 18,000 of Base's */
 const MAX_SUBGRAPH_LAG_MS = 3_600_000;
 const SPOT_WINDOWS = 6;
 
 function parseArgs(args: string[]) {
   const [chain, family, protocol, ...flags] = args;
-  if (!chain || !["v2", "v3", "v4"].includes(family ?? "") || !protocol) throw new Error(usage);
+  if (!chain || !FAMILIES.includes(family ?? "") || !protocol) throw new Error(usage);
   const limits = new Map<string, number>();
   let source: (typeof SOURCES)[number] | undefined;
   let scanFile: string | undefined;

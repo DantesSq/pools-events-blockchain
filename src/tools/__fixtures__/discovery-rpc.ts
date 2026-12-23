@@ -4,7 +4,7 @@ import { encodeFunctionResult, toHex } from "viem";
 import { getChainConfig } from "@/chains";
 import { ETHEREUM } from "@/chains/ethereum";
 import { UNIV2_FACTORY_ABI } from "@/pools/v2/protocols/univ2-abi";
-import { address, hash, initializeLog, pairLog, poolCreatedLog, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
+import { address, algebraPoolLog, hash, initializeLog, pairLog, poolCreatedLog, quickswapV3, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
 import { decodeCreationLog } from "@/tracker/discovery/creation-logs";
 import { getFlavour } from "@/tracker/discovery/flavours";
 import { findDiscoveryDeployment } from "@/tracker/discovery/targets";
@@ -26,14 +26,18 @@ const scenario = process.env.DISCOVERY_TEST_SCENARIO;
 const family = process.env.DISCOVERY_TEST_FAMILY;
 // Base is here for the HyperSync runs, which no other chain has an address for.
 const onBase = process.env.DISCOVERY_TEST_CHAIN === "BASE";
-const deployment = onBase ? findDiscoveryDeployment("BASE", "v3", "uniswap") : family === "v2" ? v2 : family === "v3" ? v3 : v4;
-const confirmations = originalConfig(onBase ? "BASE" : "ETH").discoveryConfirmations;
+// ETH has no Algebra factory, so that family's runs are Polygon's QuickSwap V3.
+const deployment = onBase ? findDiscoveryDeployment("BASE", "v3", "uniswap")
+  : family === "algebra" ? quickswapV3 : family === "v2" ? v2 : family === "v3" ? v3 : v4;
+const confirmations = originalConfig(deployment.target.chain).discoveryConfirmations;
 const pinNumber = deployment.deployBlock + 9n;
 const entries = [0n, 5n].map((offset, index) => deployment.target.family === "v4"
   ? initializeLog({ blockNumber: deployment.deployBlock + offset, currency1: address(index + 2) })
   : deployment.target.family === "v3"
     ? poolCreatedLog({ deployment, blockNumber: deployment.deployBlock + offset, token1: address(index + 2) })
-    : pairLog({ blockNumber: deployment.deployBlock + offset, token1: address(index + 2), pairCount: BigInt(index + 1) }));
+    : deployment.target.family === "algebra"
+      ? algebraPoolLog({ deployment, blockNumber: deployment.deployBlock + offset, token1: address(index + 2) })
+      : pairLog({ blockNumber: deployment.deployBlock + offset, token1: address(index + 2), pairCount: BigInt(index + 1) }));
 const records = entries.map((log) => decodeCreationLog(deployment, log));
 let logReads = 0;
 let headerReads = 0;

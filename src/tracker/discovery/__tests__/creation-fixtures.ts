@@ -1,4 +1,5 @@
 import { encodeAbiParameters, encodeEventTopics, formatLog, keccak256, stringToHex, toHex, zeroAddress, type Address, type Hash, type RpcLog } from "viem";
+import { resolveAlgebraVenue } from "@/pools/algebra/protocols/registry";
 import { resolveV2Venue } from "@/pools/v2/protocols/registry";
 import { resolveV3Venue } from "@/pools/v3/protocols/registry";
 import { deriveV4PoolId } from "@/pools/v4/core/pool-id";
@@ -14,6 +15,7 @@ export const v3 = findDiscoveryDeployment("ETH", "v3", "uniswap");
 export const sushiV3 = findDiscoveryDeployment("ETH", "v3", "sushiswap");
 export const pancakeV3 = findDiscoveryDeployment("ETH", "v3", "pancakeswap");
 export const v4 = findDiscoveryDeployment("ETH", "v4", "uniswap");
+export const quickswapV3 = findDiscoveryDeployment("POLYGON", "algebra", "quickswap-v3");
 export const address = (n: number): Address => toHex(n, { size: 20 });
 export const hash = (name: string): Hash => keccak256(stringToHex(name));
 export const quiet = { warn() {} };
@@ -61,6 +63,19 @@ export function poolCreatedLog(options: { deployment?: DiscoveryDeployment; toke
   return { ...envelope(deployment, options.blockNumber), logIndex: options.logIndex ?? 0,
     topics: encodeEventTopics({ abi: [deployment.creationEvent.event], eventName: "PoolCreated", args: { token0, token1, fee } }) as CreationLog["topics"],
     data: encodeAbiParameters([{ type: "int24" }, { type: "address" }], [options.tickSpacing ?? 10, pool]) };
+}
+
+/** An Algebra factory's `Pool`; the pool is the CREATE2 address of the two tokens unless one is given. */
+export function algebraPoolLog(options: { deployment?: DiscoveryDeployment; token0?: Address; token1?: Address; pool?: Address;
+  blockNumber?: bigint; logIndex?: number } = {}): CreationLog {
+  const deployment = options.deployment ?? quickswapV3;
+  const token0 = options.token0 ?? address(1);
+  const token1 = options.token1 ?? address(2);
+  const venue = resolveAlgebraVenue(deployment.target.protocol, deployment.target.chain);
+  const pool = options.pool ?? venue.protocol.poolAddress(venue.deployment, token0, token1);
+  return { ...envelope(deployment, options.blockNumber), logIndex: options.logIndex ?? 0,
+    topics: encodeEventTopics({ abi: [deployment.creationEvent.event], eventName: "Pool", args: { token0, token1 } }) as CreationLog["topics"],
+    data: encodeAbiParameters([{ type: "address" }], [pool]) };
 }
 
 export function initializeLog(options: { currency0?: Address; currency1?: Address; fee?: number; tickSpacing?: number;

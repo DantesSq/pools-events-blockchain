@@ -7,7 +7,7 @@ import { openTrackerDb } from "@/tracker/db/open";
 import { recordCoverage } from "@/tracker/db/repositories/coverage";
 import { upsertPools } from "@/tracker/db/repositories/pools";
 import { WriterLock } from "@/tracker/db/writer-lock";
-import { address, initializeLog, pairLog, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
+import { address, algebraPoolLog, initializeLog, pairLog, quickswapV3, v2, v3, v4 } from "@/tracker/discovery/__tests__/creation-fixtures";
 import { scanFile, type ScanFixtureRow } from "@/tracker/discovery/__tests__/scan-file-fixtures";
 import { decodeCreationLog } from "@/tracker/discovery/creation-logs";
 import { discoveryStreamId } from "@/tracker/discovery/run";
@@ -46,6 +46,7 @@ async function run(args = defaults, scenario = "success", cwd = directory(), env
 function scannedRow(deployment: typeof v4, index: number): ScanFixtureRow {
   const blockNumber = deployment.deployBlock + BigInt(index * 5);
   const log = deployment.target.family === "v4" ? initializeLog({ blockNumber, currency1: address(index + 2) })
+    : deployment.target.family === "algebra" ? algebraPoolLog({ deployment, blockNumber, token1: address(index + 2) })
     : pairLog({ blockNumber, token1: address(index + 2), pairCount: BigInt(index + 1) });
   const { record } = decodeCreationLog(deployment, log);
   return { pool: record.poolId, token0: record.token0, token1: record.token1, fee: record.fee, tickSpacing: record.tickSpacing,
@@ -263,6 +264,46 @@ describe("discovery CLI for v3", () => {
     const t = await run(v3Args, "invalid-log");
     expect(t.code).toBe(2);
     expect(t.report).toMatchObject({ status: "incomplete", result: { rejected: 1 }, logCoverage: [], registryCount: 0 });
+  });
+});
+
+describe("discovery CLI for algebra", () => {
+  const budgets = ["--max-requests=100", "--max-seconds=20"];
+  const whole = [{ from: String(quickswapV3.deployBlock), to: String(quickswapV3.deployBlock + 9n) }];
+
+  it("scans the factory's Pool logs, covers both streams and needs no contract reads", async () => {
+    const t = await run(["POLYGON", "algebra", "quickswap-v3", "--source=logs", ...budgets]);
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ chain: "POLYGON", family: "algebra", protocol: "quickswap-v3", mode: "logs", status: "completed",
+      registryCount: 2, flagged: 0, coverage: whole, logCoverage: whole, parkedPin: null, result: { inserted: 2, rejected: 0 } });
+    expect(t.audit.some((entry: { method?: string }) => entry.method === "eth_call")).toBe(false);
+  });
+  it("loads a scan file that files the factory under algebra, and samples it against the chain", async () => {
+    const path = scanPath(quickswapV3);
+    const t = await run(["POLYGON", "algebra", "quickswap-v3", `--scan-file=${path}`, ...budgets]);
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ chain: "POLYGON", family: "algebra", mode: "scan-file", scanFile: path, status: "completed",
+      registryCount: 2, flagged: 0, coverage: whole, logCoverage: [], result: { seen: 2, inserted: 2, rejected: 0 } });
+    expect(t.report.sampledWindows).toHaveLength(6);
+    expect(t.report.sampledWindows.every((window: any) => !window.missing.length && !window.extra.length)).toBe(true);
+  });
+  it("loads HyperSync's pages on Polygon and samples them against the chain", async () => {
+    const t = await run(["POLYGON", "algebra", "quickswap-v3", "--source=hypersync", ...budgets], "success", directory(), "offline-envio-token");
+    expect(t.stderr).toBe(""); expect(t.code).toBe(0);
+    expect(t.report).toMatchObject({ chain: "POLYGON", family: "algebra", mode: "hypersync", status: "completed", registryCount: 2, flagged: 0,
+      hyperSyncRequests: 2, coverage: whole, logCoverage: [], result: { pages: 2, seen: 2, inserted: 2, rejected: 0 } });
+    expect(t.report.sampledWindows).toHaveLength(6);
+    expect(t.report.sampledWindows.every((window: any) => !window.missing.length && !window.extra.length)).toBe(true);
+    expect(t.stdout + t.stderr + JSON.stringify(t.report)).not.toContain("offline-envio-token");
+  });
+  it("refuses a scan file that files the same factory under v3, before any request", async () => {
+    const path = join(directory(), "scan.db");
+    scanFile({ ...quickswapV3, target: { ...quickswapV3.target, family: "v3" } }, scanned(quickswapV3),
+      { scannedTo: quickswapV3.deployBlock + 9n, path }).close();
+    const t = await run(["POLYGON", "algebra", "quickswap-v3", `--scan-file=${path}`, ...budgets]);
+    expect(t.code).not.toBe(0);
+    expect(t.stdout + t.stderr).toContain("no single usable coverage row for algebra");
+    expect(t.audit).toEqual([]);
   });
 });
 
