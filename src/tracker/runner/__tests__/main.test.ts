@@ -332,6 +332,7 @@ describe("full runner", () => {
   it("with --publish runs on without a Redis, and ends by itself", async () => {
     const t = await run(["ETH", "--publish", "--max-requests=500", "--max-seconds=10"], "SIGTERM-second-cycle");
     expect(t.code).toBe(143);
+    expect(t.report.familyFailures).toEqual({});
     expect(t.report).toMatchObject({ publish: true, cycles: 2, failedCycles: 0, lastStep: { kind: "polled" },
       published: { failures: 1, superseded: false, streams: [] } });
     expect(t.stderr).toContain("[redis] not published, trying again in 10 s");

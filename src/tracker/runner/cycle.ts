@@ -29,6 +29,13 @@ export type CycleContext = {
 export type CycleState = {
   cycles: number;
   lastCycleAt: number;
+  /**
+   * Steps that failed while another family's step went through, by family. Such a cycle is no
+   * failed cycle, and a stream's metrics count its errors by kind only: this says how often each
+   * family missed a cycle.
+   */
+  familyFailures: Record<string, number>;
+  lastFamilyError: string | undefined;
 };
 
 type TimedStep = { label: string; ms: number };
@@ -120,6 +127,8 @@ export async function runOneCycle(ctx: CycleContext, state: CycleState): Promise
     for (const { runner, error } of retryableFailures) {
       metrics.stream(runner.metricName).error(error);
       const message = error instanceof Error ? error.message : String(error);
+      state.familyFailures[runner.id] = (state.familyFailures[runner.id] ?? 0) + 1;
+      state.lastFamilyError = `${runner.id}: ${message}`;
       console.error(`[tracker] ${config.chain} cycle ${state.cycles}: ${runner.id} failed, retries next cycle: ${message}`);
     }
 
@@ -148,10 +157,6 @@ function timeStep(stream: StreamMetrics, step: { kind: string; poll?: { kind: st
   return { label, ms };
 }
 
-/**
- * Tracks sequential sum, slowest single family, and actual parallel wall-clock time across all
- * families that succeeded in the cycle.
- */
 function timeCycle(runner: StreamMetrics, steps: readonly TimedStep[], wallMs: number) {
   const kind = steps.every(({ label }) => label === "polled:processed") ? "steady" : "other";
   runner.time(`${kind}:sequential`, steps.reduce((sum, { ms }) => sum + ms, 0));

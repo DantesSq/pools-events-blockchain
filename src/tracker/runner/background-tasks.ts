@@ -68,7 +68,6 @@ export class BackgroundMaintenance {
     this._discoveryOwed = true;
   }
 
-  /** Re-throws any fatal (non-retryable) background error so the runner exits cleanly. */
   checkFatal(): void {
     if (this.fatalError !== undefined && !this.isStopping()) {
       const error = this.fatalError;
@@ -77,7 +76,6 @@ export class BackgroundMaintenance {
     }
   }
 
-  /** Runs discovery + tip refresh inline (`sync: true`) or launches/coalesces it in the background. */
   async runDiscovery(cycleLabel: number): Promise<void> {
     if (!this._discoveryOwed) return;
     if (this.sync) {
@@ -90,7 +88,6 @@ export class BackgroundMaintenance {
     this.launchDiscovery(cycleLabel);
   }
 
-  /** Runs token metadata reads inline (`sync: true`) or launches/coalesces them in the background. */
   async runTokens(addresses: Iterable<Address>, head: BlockHeader, cycleLabel: number): Promise<void> {
     if (!this.options.tokens) return;
     if (this.sync) {
@@ -106,7 +103,6 @@ export class BackgroundMaintenance {
     this.launchTokens(snapshot, head, cycleLabel);
   }
 
-  /** Prevents new follow-ups and awaits any currently running background work before closing DB handles. */
   async drain(): Promise<void> {
     this.draining = true;
     this.pendingTokens = undefined;

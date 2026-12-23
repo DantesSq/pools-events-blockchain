@@ -56,7 +56,6 @@ export interface FamilyRunners {
   readonly list: readonly FamilyRunner[];
   /** Saves a final checkpoint for every active family on a clean stop; logs and continues on error. */
   checkpointAll(): void;
-  /** Snapshot of per-family step results and final checkpoints for the JSON run report. */
   reportFields(): FamilyReportFields;
 }
 
@@ -72,7 +71,7 @@ export type SharedFamilyDeps = {
   metrics: ReturnType<typeof createTrackerMetrics>;
 };
 
-export type CreateFamilyRunnersOptions = SharedFamilyDeps & {
+export type FamilyRunnersOptions = SharedFamilyDeps & {
   options: { v4: boolean; v3: boolean; algebra: boolean };
 };
 

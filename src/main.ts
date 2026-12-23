@@ -19,7 +19,7 @@ import { parseRunnerArgs, runnerUsage } from "@/tracker/runner/args";
 import { BackgroundMaintenance } from "@/tracker/runner/background-tasks";
 import { runOneCycle, type CycleState } from "@/tracker/runner/cycle";
 import { retriesNextCycle } from "@/tracker/runner/cycle-failure";
-import { createFamilyRunners, type FamilyRunners } from "@/tracker/runner/families";
+import { ActiveFamilyRunners, type FamilyRunners } from "@/tracker/runner/families";
 import { nextPollDelayMs, type CycleOutcome } from "@/tracker/runner/poll-schedule";
 import { exitCodeOf, writeRunReport } from "@/tracker/runner/report";
 import { createRunnerRuntime } from "@/tracker/runner/runtime";
@@ -64,6 +64,8 @@ export async function main(args: string[]): Promise<number> {
   const cycleState: CycleState = {
     cycles: 0,
     lastCycleAt: Number.NEGATIVE_INFINITY,
+    familyFailures: {},
+    lastFamilyError: undefined,
   };
 
   try {
@@ -85,7 +87,7 @@ export async function main(args: string[]): Promise<number> {
       if (options.publish) {
         publisher = new RedisPublisher({ url: dexRedisUrl(), chain: config.chain, db, tip, tokens, metrics: (stream) => metrics.stream(`redis:${stream}`) });
       }
-      families = createFamilyRunners({
+      families = new ActiveFamilyRunners({
         db, registry: apart, pool: runtime.pool, tracker, config, tip, bans, blockLogs, metrics, options,
       });
     }
@@ -175,6 +177,8 @@ export async function main(args: string[]): Promise<number> {
     cycles: cycleState.cycles,
     failedCycles,
     lastCycleError,
+    familyFailures: cycleState.familyFailures,
+    lastFamilyError: cycleState.lastFamilyError,
     lastCycle: background?.lastCycle,
     lastStep: familyReport.lastStep,
     lastV4Steps: familyReport.lastV4Steps,

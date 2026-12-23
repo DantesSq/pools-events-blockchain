@@ -176,13 +176,53 @@ describe("migrate", () => {
     const db = openTrackerDb(freshPath());
     migrate(db, MIGRATIONS.filter(({ id }) => id < 5));
     expect(() => migrateWithConsent(db, { allowed: false })).toThrow("5 (pool-bans)");
-    expect(migrateWithConsent(db, { allowed: true })).toEqual([5, 6]);
+    // every migration from 005 on, as the list stands: a written-out one goes stale with each new migration
+    expect(migrateWithConsent(db, { allowed: true })).toEqual(MIGRATIONS.map(({ id }) => id).filter((id) => id >= 5));
     const insert = (stream: string) => db
       .query("INSERT INTO pool_bans (chain, stream, pool_id, token, reason, block, note, first_seen) VALUES ('ETH', ?, '0x01', '0x02', 'token-refuses-pool', 1, NULL, 1)")
       .run(stream);
     insert("v2");
     insert("v3");
     expect(() => insert("v2")).toThrow();
+    db.close();
+  });
+
+  it("007 rebuilds the three tables with a family CHECK, keeping their rows, row numbers and indexes, and lets algebra in", () => {
+    const db = openTrackerDb(freshPath());
+    migrate(db, MIGRATIONS.filter(({ id }) => id < 7));
+    const insert = {
+      pools: (family: string, pool: string) => db
+        .query("INSERT INTO pools (chain, family, protocol, source_address, pool_id, token0, token1, created_block, source) VALUES ('ETH', ?, 'p', '0x01', ?, '0x0a', '0x0b', 7, 'logs')")
+        .run(family, pool),
+      checkpoint_batches: (family: string, stream: string) => db
+        .query("INSERT INTO checkpoint_batches (chain, family, stream, block_number, block_hash, pool_count) VALUES ('ETH', ?, ?, 9, '0xh', 2)")
+        .run(family, stream),
+      registry_copies: (family: string) => db
+        .query("INSERT INTO registry_copies (chain, family, registry_version, version_pool) VALUES ('ETH', ?, 3, 'v2:0x01:0x02')")
+        .run(family),
+    };
+    for (const family of ["v2", "v3", "v4"]) {
+      insert.pools(family, `0x${family}`);
+      insert.checkpoint_batches(family, family);
+      insert.registry_copies(family);
+    }
+    const tables = ["pools", "checkpoint_batches", "registry_copies"];
+    const rows = () => tables.map((table) => db.query(`SELECT rowid, * FROM ${table} ORDER BY rowid`).all());
+    const schema = () => db.query("SELECT name, tbl_name FROM sqlite_master WHERE type IN ('table', 'index') ORDER BY name").all();
+    const before = { rows: rows(), schema: schema() };
+
+    expect(migrate(db)).toEqual([7]);
+
+    expect(rows()).toEqual(before.rows);
+    expect(schema()).toEqual(before.schema);
+    // on the handle that migrated, with no reopen: the tracker goes on with this one
+    expect(() => insert.pools("algebra", "0xalgebra")).not.toThrow();
+    expect(() => insert.checkpoint_batches("algebra", "algebra")).not.toThrow();
+    expect(() => insert.registry_copies("algebra")).not.toThrow();
+    expect(() => insert.pools("bogus", "0xbogus")).toThrow("CHECK");
+    expect(() => insert.checkpoint_batches("bogus", "bogus")).toThrow("CHECK");
+    expect(() => insert.registry_copies("bogus")).toThrow("CHECK");
+    expect(pragma(db, "integrity_check")).toBe("ok");
     db.close();
   });
 });

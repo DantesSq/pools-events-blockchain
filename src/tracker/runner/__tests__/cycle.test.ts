@@ -107,7 +107,7 @@ function fakeContext(
       families,
       isStopping: opts.isStopping,
     },
-    state: { cycles: 0, lastCycleAt: Number.NEGATIVE_INFINITY },
+    state: { cycles: 0, lastCycleAt: Number.NEGATIVE_INFINITY, familyFailures: {}, lastFamilyError: undefined },
     published,
   };
 }
@@ -208,6 +208,9 @@ describe("concurrent cycle execution (Promise.allSettled)", () => {
     expect(discoveryRan).toBe(true);
     const v3Stream = ctx.metrics.snapshot().streams.find((s) => s.streamId === "state:v3");
     expect(v3Stream?.errors.timeout).toBe(1);
+    // the cycle went through, so the runner counts no failed cycle: this is where the report sees it
+    expect(state.familyFailures).toEqual({ v3: 1 });
+    expect(state.lastFamilyError).toBe("v3: transient endpoint timeout");
   });
 
   it("propagates fatal (non-retryable) or stop errors immediately", async () => {
@@ -254,6 +257,8 @@ describe("concurrent cycle execution (Promise.allSettled)", () => {
 
     const { ctx, state } = fakeContext([fail("v2"), fail("v3")]);
     await expect(runOneCycle(ctx, state)).rejects.toThrow("429");
+    // counted once, by the runner, as a failed cycle
+    expect(state.familyFailures).toEqual({});
   });
 });
 

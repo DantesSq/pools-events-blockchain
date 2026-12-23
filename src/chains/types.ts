@@ -107,6 +107,14 @@ export interface ChainConfig {
    * own block, and the family is published once every pool was read or tried. Unset: all in one step.
    */
   poolReadsPerStep?: number;
+
+  /**
+   * The most state reads one process has in flight at once, and the same number again for range-log
+   * reads. Unset: 1, as it was while the families stepped one after the other: every endpoint's
+   * page size and rate were measured that way, and side by side (D87) a start would send all the
+   * families' pages together. The multicall's `concurrency` does nothing above this number.
+   */
+  maxReadsInFlight?: number;
 }
 
 /** `url` is a `wss://` one. Its host tells which operator pushed a header, as it does for `RpcEndpoint.url`. */

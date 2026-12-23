@@ -1,34 +1,40 @@
+import type { RedisPublisher } from "@/redis/publisher";
 import type { BlockRef } from "@/tracker/discovery/types";
+import type { BlockHeader, HeadUpdate } from "@/tracker/logs/types";
 import { V2Workflow, type V2StepResult } from "@/tracker/v2/workflow";
+import type { EffectiveWhitelist } from "@/tracker/whitelist/manager";
 import { headReached } from "../head-reached";
-import { describeWaiting, type FamilyRunner, type SharedFamilyDeps } from "./types";
+import { describeWaiting, type FamilyPublishOptions, type FamilyRunner, type FamilyStepResult, type OnProcessedHook, type SharedFamilyDeps } from "./types";
 
-export function createV2Runner(deps: SharedFamilyDeps): {
-  runner: FamilyRunner;
-  report: () => { lastStep: V2StepResult | undefined; finalCheckpoint: Readonly<BlockRef> | undefined };
-} {
-  const { db, registry, pool, tracker, config, tip, bans, blockLogs, metrics } = deps;
-  const v2 = new V2Workflow({ db, registry, pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream("state:v2") });
-  let lastStep: V2StepResult | undefined;
-  let finalCheckpoint: Readonly<BlockRef> | undefined;
+export class V2Runner implements FamilyRunner {
+  readonly id = "v2";
+  readonly metricName = "state:v2";
+  private readonly workflow: V2Workflow;
+  private lastStep: V2StepResult | undefined;
+  private finalCheckpoint: Readonly<BlockRef> | undefined;
 
-  const runner: FamilyRunner = {
-    id: "v2",
-    metricName: "state:v2",
-    async step(update, whitelist, onProcessed) {
-      const step = await v2.step(update, whitelist, onProcessed);
-      lastStep = step;
-      const logLine = `v2 ${step.kind}, cursor ${v2.stream?.cursor().number ?? "none"}${describeWaiting("pairs" in step ? step.pairs : undefined)}`;
-      return { step, head: headReached(step), logLine };
-    },
-    async publish(publisher, head, options) {
-      if (v2.stream) await publisher.publishV2(v2.stream, head, v2.fees, options);
-    },
-    checkpointNow() {
-      try { finalCheckpoint = v2.checkpointNow(); }
-      catch (error) { console.error(`[tracker] final checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
-    },
-  };
+  constructor(deps: SharedFamilyDeps) {
+    const { db, registry, pool, tracker, config, tip, bans, blockLogs, metrics } = deps;
+    this.workflow = new V2Workflow({ db, registry, pool, tracker, config, tip, bans, blockLogs, metrics: metrics.stream(this.metricName) });
+  }
 
-  return { runner, report: () => ({ lastStep, finalCheckpoint }) };
+  async step(update: HeadUpdate, whitelist: EffectiveWhitelist, onProcessed?: OnProcessedHook): Promise<FamilyStepResult> {
+    const step = await this.workflow.step(update, whitelist, onProcessed);
+    this.lastStep = step;
+    const logLine = `v2 ${step.kind}, cursor ${this.workflow.stream?.cursor().number ?? "none"}${describeWaiting("pairs" in step ? step.pairs : undefined)}`;
+    return { step, head: headReached(step), logLine };
+  }
+
+  async publish(publisher: RedisPublisher, head: BlockHeader, options?: FamilyPublishOptions): Promise<void> {
+    if (this.workflow.stream) await publisher.publishV2(this.workflow.stream, head, this.workflow.fees, options);
+  }
+
+  checkpointNow(): void {
+    try { this.finalCheckpoint = this.workflow.checkpointNow(); }
+    catch (error) { console.error(`[tracker] final checkpoint not saved: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+
+  report(): { lastStep: V2StepResult | undefined; finalCheckpoint: Readonly<BlockRef> | undefined } {
+    return { lastStep: this.lastStep, finalCheckpoint: this.finalCheckpoint };
+  }
 }

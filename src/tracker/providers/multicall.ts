@@ -1,7 +1,8 @@
 import { ContractFunctionExecutionError, type Address, type ContractFunctionParameters, type MulticallReturnType } from "viem";
 import type { BlockRef } from "../discovery/types";
+import type { EndpointClient } from "./endpoint-client";
 import { RpcError } from "./errors";
-import type { RpcPool } from "./pool";
+import type { EndpointInfo, RpcPool } from "./pool";
 
 /**
  * For an endpoint whose `maxMulticallCalls` the probe has not measured. Every snapshot so far went
@@ -10,21 +11,23 @@ import type { RpcPool } from "./pool";
  */
 const UNMEASURED_MULTICALL_MAX = 256;
 
-/** Maximum concurrent multicall pages in flight across the pool's `state` endpoints. */
-export const DEFAULT_MULTICALL_CONCURRENCY = 4;
+/**
+ * One page at a time: every endpoint's `maxMulticallCalls` was measured with one request in flight.
+ * The pool lets no more through than `ChainConfig.maxReadsInFlight` either, so a higher number here
+ * does nothing until that one is raised.
+ */
+export const DEFAULT_MULTICALL_CONCURRENCY = 1;
 
 export type MulticallOptions = {
-  /** Maximum pages in flight at once; defaults to `DEFAULT_MULTICALL_CONCURRENCY` (4). */
   concurrency?: number;
 };
 
 type Range = { from: number; to: number };
 
 /**
- * Contract reads pinned to one block, in pages of one `eth_call` each, sized dynamically to each
- * chosen endpoint's measured `maxMulticallCalls` and executed with bounded concurrency across the
- * pool's healthy `state` endpoints. The results come back in the exact order of `contracts`, each
- * with its own success or failure. The block is pinned by NUMBER: the caller checks afterwards
+ * Contract reads pinned to one block, in pages of one `eth_call` each, sized to the answering
+ * endpoint's measured `maxMulticallCalls`. The results come back in the exact order of `contracts`,
+ * each with its own success or failure. The block is pinned by NUMBER: the caller checks afterwards
  * that it is still canonical.
  */
 export async function multicallAt<const contracts extends readonly ContractFunctionParameters[]>(
@@ -41,89 +44,102 @@ export async function multicallAt<const contracts extends readonly ContractFunct
     throw new Error(`Invalid multicall concurrency: ${concurrency}`);
   }
 
-  const pending: Range[] = [{ from: 0, to: contracts.length }];
-  const results: unknown[] = new Array(contracts.length);
-  let active = 0;
-  let aborted = false;
-  let hasError = false;
-  let firstError: unknown;
-
-  await new Promise<void>((resolve, reject) => {
-    const finishIfDone = () => {
-      if (active > 0) return;
-      if (hasError) reject(firstError);
-      else if (pending.length === 0) resolve();
-    };
-
-    const runRange = async (initial: Range): Promise<void> => {
-      let range = initial;
-      const page = await pool.use(
-        { role: "state", accepts: (measured) => measured.recentState && measured.maxMulticallCalls !== 0 },
-        async (client, endpoint) => {
-          const cap = Math.max(1, Math.floor(endpoint.measured.maxMulticallCalls ?? UNMEASURED_MULTICALL_MAX));
-          let hasTail = false;
-          if (range.to - range.from > cap) {
-            // Hand the tail back so sibling workers fan out once this page's RPC is issued.
-            // If this endpoint fails and `pool.use` fails over to a smaller-cap endpoint, `range`
-            // is already shrunk to this attempt's prefix and will shrink again if needed.
-            pending.unshift({ from: range.from + cap, to: range.to });
-            range = { from: range.from, to: range.from + cap };
-            hasTail = true;
-          }
-          const batch = contracts.slice(range.from, range.to);
-          // Issue this page before waking sibling workers so pages launch in natural index order,
-          // then spawn before awaiting so sibling pages execute concurrently.
-          // batchSize 0 switches viem's own split off, so the page is the request.
-          const pendingAnswers = client.multicall({
-            multicallAddress: multicall3,
-            blockNumber: at.number,
-            allowFailure: true,
-            batchSize: 0,
-            contracts: batch,
-          });
-          if (hasTail) spawn();
-          const answers = await pendingAnswers;
-          if (answers.length !== batch.length) {
-            throw new RpcError("Multicall answered with a different number of results", {
-              method: "eth_call",
-              knownKind: "invalid-response",
-            });
-          }
-          // viem answers a failed REQUEST (a 429, a timeout) as a failure of every call in it. Thrown
-          // instead, it is the endpoint's failure and the pool reads the page from another one.
-          const first = answers[0];
-          if (first?.status === "failure" && first.error instanceof ContractFunctionExecutionError && first.error.functionName === "aggregate3") {
-            throw first.error;
-          }
-          return answers;
-        },
-      );
-      for (let i = 0; i < page.length; i++) results[range.from + i] = page[i];
-    };
-
-    const spawn = () => {
-      while (!aborted && pending.length > 0 && active < concurrency) {
-        const next = pending.shift()!;
-        active++;
-        void runRange(next)
-          .catch((error) => {
-            if (!hasError) {
-              hasError = true;
-              firstError = error;
-            }
-            aborted = true;
-          })
-          .finally(() => {
-            active--;
-            if (!aborted) spawn();
-            finishIfDone();
-          });
-      }
-      finishIfDone();
-    };
-
-    spawn();
-  });
-
+  const results = await new MulticallPages(pool, multicall3, contracts, at, concurrency).run();
   return results as MulticallReturnType<contracts, true>;
+}
+
+/** One `multicallAt`: the ranges not yet asked for, the pages in flight and the answers so far. */
+class MulticallPages {
+  private readonly pool: RpcPool;
+  private readonly multicall3: Address;
+  private readonly contracts: readonly ContractFunctionParameters[];
+  private readonly at: Readonly<BlockRef>;
+  private readonly concurrency: number;
+  private readonly pending: Range[];
+  private readonly results: unknown[];
+  private readonly done = Promise.withResolvers<void>();
+  private active = 0;
+  private failed = false;
+  private failure: unknown;
+
+  constructor(pool: RpcPool, multicall3: Address, contracts: readonly ContractFunctionParameters[], at: Readonly<BlockRef>, concurrency: number) {
+    this.pool = pool;
+    this.multicall3 = multicall3;
+    this.contracts = contracts;
+    this.at = at;
+    this.concurrency = concurrency;
+    this.pending = [{ from: 0, to: contracts.length }];
+    this.results = new Array(contracts.length);
+  }
+
+  async run(): Promise<unknown[]> {
+    this.spawn();
+    await this.done.promise;
+    return this.results;
+  }
+
+  /** Starts pages up to `concurrency`, and settles the read once none is in flight. */
+  private spawn(): void {
+    while (!this.failed && this.pending.length > 0 && this.active < this.concurrency) {
+      this.active += 1;
+      void this.readPage({ range: this.pending.shift()! });
+    }
+    if (this.active > 0) return;
+    if (this.failed) this.done.reject(this.failure);
+    else if (this.pending.length === 0) this.done.resolve();
+  }
+
+  /** Never rejects: the first failure stops new pages and is the read's failure once the pages in flight end. */
+  private async readPage(claim: { range: Range }): Promise<void> {
+    try {
+      const page = await this.pool.use(
+        { role: "state", accepts: (measured) => measured.recentState && measured.maxMulticallCalls !== 0 },
+        (client, endpoint) => this.askEndpoint(client, endpoint, claim),
+      );
+      for (let i = 0; i < page.length; i++) this.results[claim.range.from + i] = page[i];
+    } catch (error) {
+      if (!this.failed) this.failure = error;
+      this.failed = true;
+    }
+    this.active -= 1;
+    this.spawn();
+  }
+
+  private async askEndpoint(client: EndpointClient, endpoint: EndpointInfo, claim: { range: Range }) {
+    const cap = Math.max(1, Math.floor(endpoint.measured.maxMulticallCalls ?? UNMEASURED_MULTICALL_MAX));
+    const { from, to } = claim.range;
+    const hasTail = to - from > cap;
+    if (hasTail) {
+      // The claim stays cut to this endpoint's page: if it fails and the pool goes on to one with a
+      // smaller cap, the claim is cut again and that tail goes back too.
+      this.pending.unshift({ from: from + cap, to });
+      claim.range = { from, to: from + cap };
+    }
+    const batch = this.contracts.slice(claim.range.from, claim.range.to);
+    // batchSize 0 switches viem's own split off, so the page is the request.
+    const answering = client.multicall({
+      multicallAddress: this.multicall3,
+      blockNumber: this.at.number,
+      allowFailure: true,
+      batchSize: 0,
+      contracts: batch,
+    });
+    // After this page is issued, so pages go out in index order; not awaited, or the sibling pages
+    // would wait for this one and for the place it holds in the pool.
+    if (hasTail) this.spawn();
+    const answers = await answering;
+    if (answers.length !== batch.length) {
+      throw new RpcError("Multicall answered with a different number of results", {
+        method: "eth_call",
+        knownKind: "invalid-response",
+      });
+    }
+    // viem answers a failed REQUEST (a 429, a timeout) as a failure of every call in it. Thrown
+    // instead, it is the endpoint's failure and the pool reads the page from another one.
+    const first = answers[0];
+    if (first?.status === "failure" && first.error instanceof ContractFunctionExecutionError && first.error.functionName === "aggregate3") {
+      throw first.error;
+    }
+    return answers;
+  }
 }

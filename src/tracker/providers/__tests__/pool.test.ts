@@ -24,10 +24,15 @@ const HANG = Symbol("hang");
  * Fake viem clients, one per URL. Each action sends ONE request through the pool's instrument —
  * exactly where the real transport calls it — and answers from a script (the last answer repeats).
  */
-function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options: { requestTimeoutMs?: number; retryWaitMaxMs?: number } = {}) {
+function harness(
+  rpcs: RpcEndpoint[],
+  scripts: Record<string, Answer[]>,
+  options: { requestTimeoutMs?: number; retryWaitMaxMs?: number; maxReadsInFlight?: number; pause?: Promise<unknown> } = {}
+) {
   const calls: { url: string; method: string }[] = [];
   const sleeps: number[] = [];
   const warnings: string[] = [];
+  const inFlight = { now: 0, most: 0 };
   let clock = 0;
 
   const createClient = (url: string, instrument: RequestInstrument) => {
@@ -38,7 +43,10 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options
         const answer = script.length > 1 ? script.shift() : script[0];
         if (answer instanceof Error) throw answer;
         if (answer === HANG) return new Promise(() => {});
-        return answer;
+        inFlight.now += 1;
+        inFlight.most = Math.max(inFlight.most, inFlight.now);
+        // a promise in the script is an answer still on its way
+        try { return await answer; } finally { inFlight.now -= 1; }
       });
     return {
       getBlockNumber: action("eth_blockNumber"),
@@ -49,7 +57,7 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options
   };
 
   const pool = createRpcPool({
-    config: { ...ETHEREUM, rpcs } as ChainConfig,
+    config: { ...ETHEREUM, rpcs, maxReadsInFlight: options.maxReadsInFlight } as ChainConfig,
     createClient,
     defaultMaxRequestsPerSecond: Infinity,
     failuresBeforeCooldown: 3,
@@ -62,6 +70,7 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options
     sleep: async (ms) => {
       sleeps.push(ms);
       clock += ms;
+      if (options.pause) await options.pause;
     },
     log: { warn: (line: string) => warnings.push(line) },
   });
@@ -69,8 +78,11 @@ function harness(rpcs: RpcEndpoint[], scripts: Record<string, Answer[]>, options
   const head = () => pool.use({ role: "head" }, (client) => client.getBlockNumber());
   const logs = () => pool.use({ role: "logs" }, (client) => client.getLogs());
   const state = () => pool.use({ role: "state" }, (client) => client.readContract({} as never));
-  return { pool, head, logs, state, calls, sleeps, warnings, advance: (ms: number) => (clock += ms), urls: () => calls.map((c) => c.url) };
+  return { pool, head, logs, state, calls, sleeps, warnings, inFlight, advance: (ms: number) => (clock += ms), urls: () => calls.map((c) => c.url) };
 }
+
+/** An answer on its way for a few real milliseconds, so that reads asked together can be seen to overlap. */
+const slowly = (answer: unknown) => Bun.sleep(3).then(() => answer);
 
 const down = (message = "fetch failed") => new RpcError(message, { method: "eth_blockNumber" });
 const rateLimited = () => new RpcError("HTTP 429: Too Many Requests", { method: "eth_blockNumber", httpStatus: 429 });
@@ -519,5 +531,100 @@ describe("callback failure accounting", () => {
       return logs;
     })).rejects.toMatchObject({ kind: "head-moved", cause: mismatch });
     expect(t.urls()).toEqual(["a", "b"]);
+  });
+});
+
+describe("reads in flight", () => {
+  const three = (roles: RpcEndpoint["roles"]) => [rpc("a", roles), rpc("b", roles), rpc("c", roles)];
+  const slow = () => ({ a: [slowly(16n)], b: [slowly(16n)], c: [slowly(16n)] });
+
+  it("sends one state read at a time, though four are asked together", async () => {
+    const t = harness(three(["state"]), slow());
+    await Promise.all([t.state(), t.state(), t.state(), t.state()]);
+    expect(t.inFlight.most).toBe(1);
+    expect(t.calls).toHaveLength(4);
+  });
+
+  it("sends as many together as the chain allows", async () => {
+    const t = harness(three(["state"]), slow(), { maxReadsInFlight: 2 });
+    await Promise.all([t.state(), t.state(), t.state(), t.state()]);
+    expect(t.inFlight.most).toBe(2);
+  });
+
+  it("counts state reads and range-log reads apart, and holds no head read", async () => {
+    const t = harness(three(["state", "logs", "head"]), slow());
+    await Promise.all([t.state(), t.state(), t.logs(), t.logs(), t.head(), t.head()]);
+    expect(t.inFlight.most).toBe(4); // one state read, one log read, both head reads
+  });
+
+  it("refuses a limit that is not a whole number of reads", () => {
+    for (const maxReadsInFlight of [0, 1.5, -1]) {
+      expect(() => harness(three(["state"]), slow(), { maxReadsInFlight })).toThrow("maxReadsInFlight");
+    }
+  });
+
+  it("gives its place up however a read ends", async () => {
+    const mismatch = new RpcError("journal disagreement", { method: "eth_getLogs", knownKind: "journal-mismatch" });
+    const refused = new RpcError("bad filter", { method: "eth_getLogs", knownKind: "invalid-request" });
+    const t = harness([rpc("a", ["logs"])], { a: [[]] });
+    const failing = (error: RpcError) => t.pool.use({ role: "logs" }, async () => { throw error; });
+
+    await t.logs();
+    await expect(failing(refused)).rejects.toMatchObject({ kind: "invalid-request" });
+    await expect(failing(mismatch)).rejects.toMatchObject({ kind: "head-moved" });
+    await expect(failing(down())).rejects.toThrow("every logs endpoint failed");
+    // a place still held by any of the four would leave this one waiting for ever
+    expect(await t.logs()).toEqual([]);
+  });
+
+  it("gives its place up while it waits to try every endpoint again", async () => {
+    const pause = Promise.withResolvers<void>();
+    const t = harness([rpc("a", ["state"])], { a: [down(), 16n] }, { retryWaitMaxMs: 30_000, pause: pause.promise });
+    const paused = t.state();
+    expect(await t.state()).toBe(16n);
+    pause.resolve();
+    expect(await paused).toBe(16n);
+  });
+
+  it("chooses the endpoint when its turn comes: one that began cooling down meanwhile is not asked", async () => {
+    const refusal = Promise.withResolvers<unknown>();
+    const t = harness([rpc("a", ["logs"]), rpc("b", ["logs"])], { a: [refusal.promise], b: [[]] });
+    const reads = Promise.all([t.logs(), t.logs()]);
+    await Bun.sleep(1);
+    refusal.reject(rateLimited());
+    await reads;
+    expect(t.urls()).toEqual(["a", "b", "b"]);
+  });
+});
+
+describe("a refusal already on its way when the cooldown began", () => {
+  it("is counted, and does not lengthen the cooldown; one asked for after it began does", async () => {
+    const first = Promise.withResolvers<unknown>();
+    const second = Promise.withResolvers<unknown>();
+    const t = harness([rpc("a", ["head"])], { a: [first.promise, second.promise, rateLimited()] });
+    const together = Promise.allSettled([t.head(), t.head()]);
+    await Bun.sleep(1);
+    first.reject(rateLimited());
+    second.reject(rateLimited());
+    await together;
+    expect(t.pool.stats()[0]).toMatchObject({ errorsByKind: { "rate-limited": 2 }, coolingDownUntil: 5_000 });
+    expect(t.warnings).toHaveLength(1);
+
+    await t.head().catch(() => {});
+    expect(t.pool.stats()[0]).toMatchObject({ errorsByKind: { "rate-limited": 3 }, coolingDownUntil: 10_000 });
+  });
+
+  it("is no strike towards the next cooldown either", async () => {
+    const answers = [0, 1, 2, 3].map(() => Promise.withResolvers<unknown>());
+    const t = harness([rpc("a", ["head"])], { a: [...answers.map(({ promise }) => promise), down()] });
+    const together = Promise.allSettled([t.head(), t.head(), t.head(), t.head()]);
+    await Bun.sleep(1);
+    for (const answer of answers) answer.reject(down());
+    await together;
+    // the third failure began the cooldown and the fourth was asked for before it: two more make two strikes, not three
+    await t.head().catch(() => {});
+    await t.head().catch(() => {});
+    expect(t.pool.stats()[0]).toMatchObject({ errorsByKind: { transient: 6 }, coolingDownUntil: 5_000 });
+    expect(t.warnings).toHaveLength(1);
   });
 });

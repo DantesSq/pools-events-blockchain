@@ -1,56 +1,59 @@
 import { stateFamilies } from "../state-families";
-import { createAlgebraRunner } from "./algebra";
-import type { CreateFamilyRunnersOptions, FamilyRunner, FamilyRunners } from "./types";
-import { createV2Runner } from "./v2";
-import { createV3Runner } from "./v3";
-import { createV4Runners } from "./v4";
+import { AlgebraRunner } from "./algebra";
+import type { FamilyReportFields, FamilyRunner, FamilyRunners, FamilyRunnersOptions } from "./types";
+import { V2Runner } from "./v2";
+import { V3Runner } from "./v3";
+import { V4Runner } from "./v4";
 
 export {
   describeWaiting,
-  type CreateFamilyRunnersOptions,
   type FamilyPublishOptions,
   type FamilyReportFields,
   type FamilyRunner,
   type FamilyRunners,
+  type FamilyRunnersOptions,
   type FamilyStepResult,
   type OnProcessedHook,
 } from "./types";
 
-/**
- * Constructs the active family workflows for a full-mode run (v2 plus each registered & enabled
- * CLMM family) wrapped behind a uniform `FamilyRunner` list.
- */
-export function createFamilyRunners(args: CreateFamilyRunnersOptions): FamilyRunners {
-  const { options, ...deps } = args;
-  const families = stateFamilies(deps.config.chain, options);
-  if (families.missing.length > 0) {
-    console.log(`[tracker] ${deps.config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
+export class ActiveFamilyRunners implements FamilyRunners {
+  readonly list: readonly FamilyRunner[];
+  private readonly v2: V2Runner;
+  private readonly v4: readonly V4Runner[];
+  private readonly v3: V3Runner | undefined;
+  private readonly algebra: AlgebraRunner | undefined;
+
+  constructor(args: FamilyRunnersOptions) {
+    const { options, ...deps } = args;
+    const families = stateFamilies(deps.config.chain, options);
+    if (families.missing.length > 0) {
+      console.log(`[tracker] ${deps.config.chain}: no ${families.missing.join(" or ")} deployment is registered, not tracked`);
+    }
+
+    this.v2 = new V2Runner(deps);
+    this.v4 = families.v4.map((deployment) => new V4Runner(deps, deployment));
+    this.v3 = families.v3 ? new V3Runner(deps) : undefined;
+    this.algebra = families.algebra ? new AlgebraRunner(deps) : undefined;
+    this.list = [
+      this.v2,
+      ...this.v4,
+      ...(this.v3 ? [this.v3] : []),
+      ...(this.algebra ? [this.algebra] : []),
+    ];
   }
 
-  const v2 = createV2Runner(deps);
-  const v4 = createV4Runners(deps, families.v4);
-  const v3 = families.v3 ? createV3Runner(deps) : undefined;
-  const algebra = families.algebra ? createAlgebraRunner(deps) : undefined;
+  checkpointAll(): void {
+    for (const runner of this.list) runner.checkpointNow();
+  }
 
-  const list: FamilyRunner[] = [
-    v2.runner,
-    ...v4.runners,
-    ...(v3 ? [v3.runner] : []),
-    ...(algebra ? [algebra.runner] : []),
-  ];
-
-  return {
-    list,
-    checkpointAll() {
-      for (const runner of list) runner.checkpointNow();
-    },
-    reportFields() {
-      return {
-        ...v2.report(),
-        ...v4.report(),
-        ...(v3 ? v3.report() : { lastV3Step: undefined, finalV3Checkpoint: undefined }),
-        ...(algebra ? algebra.report() : { lastAlgebraStep: undefined, finalAlgebraCheckpoint: undefined }),
-      };
-    },
-  };
+  reportFields(): FamilyReportFields {
+    const v4 = this.v4.map((runner) => runner.report());
+    return {
+      ...this.v2.report(),
+      lastV4Steps: v4.flatMap(({ lastV4Step }) => (lastV4Step ? [lastV4Step] : [])),
+      finalV4Checkpoints: v4.flatMap(({ finalV4Checkpoint }) => (finalV4Checkpoint ? [finalV4Checkpoint] : [])),
+      ...(this.v3?.report() ?? { lastV3Step: undefined, finalV3Checkpoint: undefined }),
+      ...(this.algebra?.report() ?? { lastAlgebraStep: undefined, finalAlgebraCheckpoint: undefined }),
+    };
+  }
 }
