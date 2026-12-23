@@ -71,6 +71,16 @@ describe("checkpoint migration", () => {
 });
 
 describe("checkpoint persistence", () => {
+  it("returns the time of its row changes, its prune and its commit", () => {
+    const { db } = database();
+    const began = performance.now();
+    const times = writeCheckpoint(db, snapshot(10n));
+    const total = performance.now() - began;
+    expect(Object.keys(times)).toEqual(["rowsMs", "pruneMs", "commitMs"]);
+    for (const part of Object.values(times)) expect(part).toBeGreaterThanOrEqual(0);
+    expect(times.rowsMs + times.pruneMs + times.commitMs).toBeLessThanOrEqual(total);
+  });
+
   it("persists one exact batch across close and reopen", () => {
     const { db, path } = database();
     const expected = snapshot(5_000_000_000n);

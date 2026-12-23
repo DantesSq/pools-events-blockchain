@@ -601,6 +601,25 @@ maybe("Redis publisher against a failing Redis", () => {
     } finally { await p.close(); }
   });
 
+  it("keeps its epoch when the process is busy past the command limit while a write is in flight", async () => {
+    const p = new RedisPublisher({ url: redis.url, chain: "ETH", db: registryDb([A]), tokens: allTokens, log: quiet, retryMs: 0, commandTimeoutMs: 150 });
+    try {
+      const stream = v2Stream([[A.poolId, reserves(10n)]]);
+      await p.publishV2(stream, timed(9));
+      const before = p.status();
+      for (const number of [10, 11, 12]) {
+        apply(stream, number, [syncLog(chain[number]!, A.poolId, BigInt(number), BigInt(number))]);
+        const publishing = p.publishV2(stream, timed(number));
+        // no turn of the loop in between: the write's first commands are handed to the client and nothing is read yet
+        for (let turn = 0; turn < 50; turn++) await Promise.resolve();
+        const until = performance.now() + 300;
+        while (performance.now() < until) { /* as a checkpoint save */ }
+        expect(await publishing).toEqual({ kind: "published", records: 1, removed: 0 });
+      }
+      expect(p.status()).toMatchObject({ epoch: before.epoch, failures: before.failures });
+    } finally { await p.close(); }
+  });
+
   it("serializes concurrent publish calls across families on its single connection without interleaving MULTI/EXEC", async () => {
     const p3 = v3Pool(WETH!, USDC!);
     const p4 = v4Pool(WETH!, USDC!);

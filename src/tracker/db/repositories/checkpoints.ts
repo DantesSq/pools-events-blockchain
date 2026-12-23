@@ -19,12 +19,22 @@ export type EncodedCheckpoint = Readonly<{
 const KEY = "chain = ? AND family = ? AND stream = ?";
 type Key = [string, string, string];
 
+/**
+ * `rowsMs` runs from the call to the last insert, so it holds the checks and the delete of any
+ * version at or above this height too. The commit is timed apart: in WAL mode it is where a long
+ * WAL is copied into the file and synced. The prune is the part that reads the oldest version's pages.
+ */
+export type CheckpointWriteTimes = Readonly<{ rowsMs: number; pruneMs: number; commitMs: number }>;
+
 /** Replace a whole batch, invalidate superseded heights, and retain three complete versions atomically. */
-export function writeCheckpoint(db: TrackerDb, checkpoint: EncodedCheckpoint): void {
+export function writeCheckpoint(db: TrackerDb, checkpoint: EncodedCheckpoint): CheckpointWriteTimes {
+  const began = performance.now();
   const scope = normalizeStreamScope(checkpoint.scope);
   const cursor = normalizeCursor(checkpoint.cursor);
   const states = normalizeStates(scope, checkpoint.states);
   const statuses = normalizeStatuses(scope, states, checkpoint.statuses);
+  let rowsDone = began;
+  let pruneDone = began;
 
   db.transaction(() => {
     deleteVersions(db, scope, ">=", cursor.number);
@@ -39,8 +49,11 @@ export function writeCheckpoint(db: TrackerDb, checkpoint: EncodedCheckpoint): v
       "INSERT INTO checkpoint_batches (chain, family, stream, block_number, block_hash, pool_count) " +
       "VALUES (?, ?, ?, ?, ?, ?)"
     ).run(scope.chain, scope.family, scope.stream, cursor.number, cursor.hash, states.size);
+    rowsDone = performance.now();
     pruneCheckpoints(db, scope);
+    pruneDone = performance.now();
   })();
+  return { rowsMs: rowsDone - began, pruneMs: pruneDone - rowsDone, commitMs: performance.now() - pruneDone };
 }
 
 export function listCheckpoints(db: TrackerDb, requestedScope: StreamScope): CheckpointHeader[] {

@@ -110,6 +110,38 @@ describe("checkpoint state encoding", () => {
   });
 });
 
+describe("a save that holds the process", () => {
+  it("is told with the stream, the block, the size and the time of each part", () => {
+    const t = fixture();
+    t.advance(10);
+    const lines: string[] = [];
+    saveCheckpoint({ db: t.db, stream: t.stream, encodeState: encode, slowMs: 0, log: { info: (line: string) => { lines.push(line); } } });
+    const stateKb = Math.round(encode(t.stream.getState(pair)!).length / 1000);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(new RegExp(
+      `^\\[checkpoint\\] ETH v2 block 10: 1 pools, ${stateKb} kB of state, held the process \\d+ ms \\(copy \\d+, encode \\d+, rows \\d+, prune \\d+, commit \\d+\\)$`));
+  });
+
+  it("names a v4 stream by its PoolManager", () => {
+    const t = fixture();
+    const manager = toHex(4, { size: 20 });
+    const stream = new StateStream<State, string>({
+      scope: { chain: "ETH", family: "v4", stream: manager }, reorgDepth: 4, initial: { cursor: t.chain[9]!, states: new Map() },
+      decodeLog: (entry) => ({ poolId: entry.address, event: entry.blockHash }), applyEvent: (draft) => draft,
+    });
+    const lines: string[] = [];
+    saveCheckpoint({ db: t.db, stream, encodeState: encode, slowMs: 0, log: { info: (line: string) => { lines.push(line); } } });
+    expect(lines[0]).toStartWith(`[checkpoint] ETH v4:${manager} block 9: 0 pools, 0 kB of state, `);
+  });
+
+  it("says nothing about a fast one", () => {
+    const t = fixture();
+    const lines: string[] = [];
+    saveCheckpoint({ db: t.db, stream: t.stream, encodeState: encode, slowMs: 60_000, log: { info: (line: string) => { lines.push(line); } } });
+    expect(lines).toEqual([]);
+  });
+});
+
 describe("canonical checkpoint selection", () => {
   it("selects the newest complete canonical version without mixing pool states", async () => {
     const t = fixture();
