@@ -62,7 +62,7 @@ describe("v3 state events of a chain", () => {
   });
 
   it("refuses a chain with no v3 protocol", () => {
-    expect(() => v3StateEvents("BSC")).toThrow("No v3 protocol is registered for BSC");
+    expect(() => v3StateEvents("XRP")).toThrow("No v3 protocol is registered for XRP");
   });
 });
 

@@ -18,6 +18,7 @@ import {
 import { decodeUniswapV3Burn, decodeUniswapV3Mint, decodeUniswapV3PoolCreated, decodeUniswapV3Swap } from "./events";
 import { UNISWAP_V3_ARBITRUM } from "./chains/arbitrum";
 import { UNISWAP_V3_BASE } from "./chains/base";
+import { UNISWAP_V3_BSC } from "./chains/bsc";
 import { UNISWAP_V3_POLYGON } from "./chains/polygon";
 import { UNISWAP_V3_ETH } from "./chains/ethereum";
 import { UNISWAP_V3_ROBINHOOD } from "./chains/robinhood";
@@ -115,6 +116,7 @@ export const UNISWAP_V3: V3Protocol = {
     ETH: [UNISWAP_V3_ETH],
     ROBINHOOD: [UNISWAP_V3_ROBINHOOD],
     BASE: [UNISWAP_V3_BASE],
+    BSC: [UNISWAP_V3_BSC],
     POLYGON: [UNISWAP_V3_POLYGON],
     ARBITRUM: [UNISWAP_V3_ARBITRUM],
   },

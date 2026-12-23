@@ -222,7 +222,7 @@ describe("v3 workflow", () => {
   it("refuses a chain with no v3 protocol", () => {
     const x = setup();
     const tracker = new HeadTracker({ pool: x.pool, config: x.config });
-    expect(() => new V3Workflow({ db: x.db, pool: x.pool, tracker, config: { ...x.config, chain: "BSC" } })).toThrow("No v3 protocol is registered for BSC");
+    expect(() => new V3Workflow({ db: x.db, pool: x.pool, tracker, config: { ...x.config, chain: "XRP" } })).toThrow("No v3 protocol is registered for XRP");
   });
 
   it("reads a pool's band again when its price has moved out of it, and keeps the pool synced", async () => {

@@ -5,6 +5,7 @@ import { deriveV2PairAddress } from "../create2";
 import { UNIV2_PAIR_CREATED_EVENT, UNIV2_SWAP_EVENT, UNIV2_SYNC_EVENT } from "../univ2-abi";
 import { SUSHI_V2_ARBITRUM } from "./chains/arbitrum";
 import { SUSHI_V2_BASE } from "./chains/base";
+import { SUSHI_V2_BSC } from "./chains/bsc";
 import { SUSHI_V2_POLYGON } from "./chains/polygon";
 import { SUSHI_V2_ETH } from "./chains/ethereum";
 
@@ -33,5 +34,5 @@ export const SUSHISWAP_V2: V2Protocol = {
     return deriveV2PairAddress(deployment, tokenA, tokenB);
   },
 
-  chains: { ETH: SUSHI_V2_ETH, BASE: SUSHI_V2_BASE, POLYGON: SUSHI_V2_POLYGON, ARBITRUM: SUSHI_V2_ARBITRUM },
+  chains: { ETH: SUSHI_V2_ETH, BASE: SUSHI_V2_BASE, BSC: SUSHI_V2_BSC, POLYGON: SUSHI_V2_POLYGON, ARBITRUM: SUSHI_V2_ARBITRUM },
 };

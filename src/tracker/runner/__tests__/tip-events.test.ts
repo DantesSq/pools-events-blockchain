@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { toEventSelector } from "viem";
+import { ALGEBRA_FACTORY_POOL_EVENT, ALGEBRA_TICK_SPACING_EVENT } from "@/pools/algebra/core/events";
 import { UNIV2_SYNC_EVENT } from "@/pools/v2/protocols/univ2-abi";
 import { POOL_STATE_EVENTS } from "@/pools/v4/core/events";
 import { discoveryDeployments } from "../../discovery/targets";
@@ -15,10 +16,13 @@ describe("the events of a tip read", () => {
   });
 
   it("leave out the families a chain has not registered", () => {
+    // BSC registers v2, v3 and v4 and no Algebra factory; no chain is left with v2 alone
     const selectors = new Set(tipEvents("BSC").map((event) => toEventSelector(event)));
-    expect(discoveryDeployments("BSC").map(({ target }) => target.family)).toEqual(["v2"]);
-    expect(selectors.has(toEventSelector(UNIV2_SYNC_EVENT))).toBe(true);
-    expect(selectors.has(toEventSelector(POOL_STATE_EVENTS[0]!))).toBe(false);
-    expect(selectors.size).toBe(2);
+    expect(new Set(discoveryDeployments("BSC").map(({ target }) => target.family))).toEqual(new Set(["v2", "v3", "v4"]));
+    const readers = [UNIV2_SYNC_EVENT, ...v3StateEvents("BSC").events, ...POOL_STATE_EVENTS, ...discoveryDeployments("BSC").map(({ creationEvent }) => creationEvent.event)];
+    expect(selectors).toEqual(new Set(readers.map((event) => toEventSelector(event))));
+    expect(selectors.has(toEventSelector(ALGEBRA_FACTORY_POOL_EVENT))).toBe(false);
+    expect(selectors.has(toEventSelector(ALGEBRA_TICK_SPACING_EVENT))).toBe(false);
+    expect(new Set(tipEvents("ARBITRUM").map((event) => toEventSelector(event))).has(toEventSelector(ALGEBRA_FACTORY_POOL_EVENT))).toBe(true);
   });
 });

@@ -15,6 +15,7 @@ import { decodeUniswapV3Burn, decodeUniswapV3Mint, decodeUniswapV3PoolCreated } 
 import { PANCAKE_V3_SLOT0_ABI, PANCAKE_V3_SWAP_EVENT } from "./abi";
 import { PANCAKESWAP_V3_ARBITRUM } from "./chains/arbitrum";
 import { PANCAKESWAP_V3_BASE } from "./chains/base";
+import { PANCAKESWAP_V3_BSC } from "./chains/bsc";
 import { PANCAKESWAP_V3_ETH } from "./chains/ethereum";
 import { decodePancakeV3Swap } from "./events";
 
@@ -94,6 +95,7 @@ export const PANCAKESWAP_V3: V3Protocol = {
   chains: {
     ETH: [PANCAKESWAP_V3_ETH],
     BASE: [PANCAKESWAP_V3_BASE],
+    BSC: [PANCAKESWAP_V3_BSC],
     ARBITRUM: [PANCAKESWAP_V3_ARBITRUM],
   },
 };
