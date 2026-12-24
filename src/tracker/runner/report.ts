@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+  import { writeFile } from "node:fs/promises";
 
 export async function writeRunReport(reportPath: string, report: Record<string, unknown>): Promise<void> {
   await writeFile(

@@ -26,9 +26,9 @@ describe("endpoint roles", () => {
     expect(hosts(ETHEREUM, "state")).toEqual(["rpc.mevblocker.io", "eth-mainnet.public.blastapi.io", "eth.drpc.org"]);
   });
 
-  it("asks BASE's endpoints as its probe, two-hour runs (D69) and the VPS runs of 2026-12-21 decided: no tenderly, which refuses that IP", () => {
+  it("asks BASE's endpoints as its probe, two-hour runs (D69), the VPS runs of 2026-12-21 and the new VPS's tenderly run of 2026-12-24 decided", () => {
     expect(hosts(BASE, "block-logs")).toEqual(["base.rpc.sentio.xyz", "rpc-base.blockmachine.io", "base.api.pocket.network"]);
-    expect(hosts(BASE, "logs")).toEqual(["base.api.pocket.network"]);
+    expect(hosts(BASE, "logs")).toEqual(["gateway.tenderly.co", "base.api.pocket.network"]);
     expect(hosts(BASE, "head")).toEqual(["mainnet.base.org", "base.api.pocket.network"]);
     expect(hosts(BASE, "state")).toEqual(["base.rpc.sentio.xyz", "mainnet.base.org"]);
   });

@@ -27,14 +27,17 @@ import type { ChainConfig } from "./types";
  *  - mainnet.base.org is first for headers: in the soak it served 368 of them and 535 multicalls
  *    with one timeout and no refusal. It refuses every log read ("-32011 request limit reached")
  *    and serves state, old blocks included. State reads take turns between it and sentio.
- *  - Pocket is second for headers and the only endpoint for catch-up ranges. Its headers show 60
+ *  - Pocket is second for headers and for catch-up ranges. Its headers show 60
  *    requests a minute; 75 of 162 range reads failed, 68 of them because some of its servers want an
  *    address in the filter; it lacked the newest block in 38 of 452 header requests; one multicall
  *    came back with every call failed, so no `state`. In the soak 98 of its 232 answers were empty.
- *    ALONE IN `logs`: an empty answer to a catch-up or a gap's replay fails that cycle, and the next
- *    tries again (once in the 30-minute proof of 2026-12-21, at the start's replay).
- *  - NOT USED: tenderly (HTTP 429 to every request from the VPS: 32 of 32 in the soak, 6 of 6 in the
- *    proof, as ETH's on 2026-12-16), publicnode (ETH's first head source, on the same IP, and one
+ *    While it was alone in `logs`, an empty answer to a catch-up or a gap's replay failed that cycle
+ *    and the next tried again (once in the 30-minute proof of 2026-12-21, at the start's replay).
+ *  - tenderly is first in `logs` since 2026-12-24. From the new VPS's IP it answered 450 of 450
+ *    500-block reads in 30 minutes, at 15 a minute; 150 of them were read from Pocket too and matched
+ *    log for log. The old VPS's IP got HTTP 429 to every request (32 of 32 in the soak, 6 of 6 in
+ *    the proof, as ETH's on 2026-12-16). Not tried for the tip, headers or state.
+ *  - NOT USED: publicnode (ETH's first head source, on the same IP, and one
  *    block a read without an address), blastapi (deprecated), 1rpc (200 requests a day), drpc and
  *    meowrpc (September's list).
  *
@@ -100,6 +103,24 @@ export const BASE: ChainConfig = {
         // `getTickInfo` 4.8 s, just under it; a timeout benches it for headers too. 4,000
         // `getReserves` took 1.8 s.
         maxMulticallCalls: 4_000,
+      },
+    },
+    {
+      url: "https://gateway.tenderly.co/public/base",
+      roles: ["logs"],
+      // 0.25 a second is what the new VPS's 30-minute run held without a refusal; the old VPS's IP
+      // was refused everything, for a reason never found, so a catch-up does not burst at 3
+      maxRequestsPerSecond: 1,
+      measured: {
+        probedAt: "2026-12-24",
+        supportsBatch: true,
+        archive: true,
+        recentState: true,
+        supportsLogsByBlockHash: true,
+        maxLogsRangeByAddress: 10_000,
+        maxLogsRangeBySparseTopic: 10_000,
+        maxLogsRangeByDenseTopic: 10_000,
+        maxMulticallCalls: 8_000,
       },
     },
     {
