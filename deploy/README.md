@@ -59,6 +59,39 @@ systemctl start dex-v3-tracker
   for k in $(redis-cli -p 6381 --scan --pattern 'dex:v3:head:ETH:*'); do echo "$k $(redis-cli -p 6381 GET $k) ttl=$(redis-cli -p 6381 PTTL $k)"; done; date +%s%3N
   ```
 
+## Quiet chains
+
+`dex-v3-quiet` runs `src/quiet/main.ts CHZ MANTLE KUB --publish`: one process for the chains with
+little trading, each read every 10 or 15 seconds and not every block (PLAN.md D99). It has its own
+unit and its own code under `src/quiet/`, and shares only `dex-v3-redis` with `dex-v3-tracker`.
+Each chain keeps its own `data/<CHAIN>.db`, which must be there before the first start.
+
+```
+install -m 644 deploy/systemd/dex-v3-quiet.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now dex-v3-quiet
+```
+
+- Logs: `journalctl -u dex-v3-quiet -f`. Lines carry the chain's name. `[quiet] <CHAIN> audits: ...`
+  comes about every 10 minutes for each chain: the count that passed should grow, and the other two
+  should stay 0.
+- A chain that fails is started again inside the process after 30 s, doubling to 10 minutes; the
+  others go on. The time budget of any chain ends the process, and systemd starts all of them again.
+- `[quiet] ALERT <CHAIN> stays down` means a block held a log that its header's bloom filter did
+  not show. That chain is NOT started again inside the process, because a restart would read the
+  same way. The other chains go on and the service stays active, so only the journal and the
+  chain's missing head records show it. After looking at the endpoint, `systemctl restart
+  dex-v3-quiet` brings it back from whole state; so does any other restart of the service. That
+  restart is a new epoch for the other chains too.
+- Every start of a chain takes a new snapshot and reads the last 1,200 or 1,300 blocks of
+  discovery again (`[quiet] <CHAIN> starts from a new snapshot ...`). It does not restore a saved
+  checkpoint as `dex-v3-tracker` does: what a quiet run saved last may rest on bloom filters no
+  audit had confirmed yet.
+- A database whose discovery is more than 10,000 blocks behind the head (15,000 on MANTLE, about
+  8 hours on each) is not caught up by the runner: its pools are tracked, new ones are not found,
+  and the watcher reports the lag. Run `src/tools/discover.ts` for each of the chain's DEXs first.
+- The watcher covers a quiet chain only if the chain is among its arguments.
+
 ## The watcher
 
 `src/watcher/main.ts <CHAIN>...` checks every 15 s from outside the tracker. It reads the head

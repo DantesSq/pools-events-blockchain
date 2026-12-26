@@ -1,0 +1,27 @@
+# The quiet chains' runner (PLAN.md D99): CHZ, MANTLE and KUB in one process, each read every 10 or
+# 15 seconds, publishing to dex-v3-redis. It runs beside dex-v3-tracker and shares nothing with it
+# but that Redis.
+[Unit]
+Description=dex-v3 quiet chains (CHZ, MANTLE, KUB), publishing to Redis 6381
+Wants=network-online.target dex-v3-redis.service
+After=network-online.target dex-v3-redis.service
+
+[Service]
+WorkingDirectory=/root/pools-events-blockchain
+# systemd looks a bare command up in a fixed list of directories, not in PATH; bun installs to ~/.bun/bin
+Environment=PATH=/root/.bun/bin:/usr/local/bin:/usr/bin:/bin
+# The budgets are counted for each chain apart. A chain that FAILS is started again inside the
+# process; a BUDGET that ends one chain ends the process (exit 2), which starts again here with all
+# of them, about every 23 days as for the tracker. Every start of a chain is a new epoch for its
+# consumers.
+ExecStart=/usr/bin/env bun --no-env-file src/quiet/main.ts CHZ MANTLE KUB --publish --max-requests=1000000000 --max-seconds=2000000
+Restart=on-failure
+RestartSec=30
+# a SIGTERM stop saves the checkpoints and exits 143
+SuccessExitStatus=143
+# a stop waits for the requests in flight, and a pool retry can add up to 30 s
+TimeoutStopSec=120
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target
