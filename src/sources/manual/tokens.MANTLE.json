@@ -1,0 +1,25 @@
+{
+  "allow": [
+    { "address": "0x78c1b0C915c4FAA5FffA6CAbf0219DA63d7f4cb8", "role": "hub", "symbol": "WMNT" },
+    { "address": "0xdEAddEaDdeadDEadDEADDEAddEADDEAddead1111", "role": "hub", "symbol": "WETH" },
+    { "address": "0x779Ded0c9e1022225f8E0630b35a9b54bE713736", "role": "hub", "symbol": "USDT0", "stablecoin": true },
+    { "address": "0x201EBa5CC46D216Ce6DC03F6a759e8E766e956aE", "role": "hub", "symbol": "USDT", "stablecoin": true },
+    { "address": "0x09Bc4E0D864854c6aFB6eB9A9cdF58aC190D0dF9", "role": "hub", "symbol": "USDC", "stablecoin": true },
+    { "address": "0x5d3a1Ff2b6BAb83b63cd9AD0787074081a52ef34", "role": "hub", "symbol": "USDe", "stablecoin": true },
+    { "address": "0xC96dE26018A54D51c097160568752c4E3BD6C364", "role": "target", "symbol": "FBTC" },
+    { "address": "0xcDA86A272531e8640cD7F1a92c01839911B90bb0", "role": "target", "symbol": "mETH" },
+    { "address": "0xE6829d9a7eE3040e1276Fa75293Bde931859e8fA", "role": "target", "symbol": "cmETH" },
+    { "address": "0xe5c330ADdf7aa9C7838dA836436142c56a15aa95", "role": "target", "symbol": "BSB" },
+    { "address": "0x29cC30f9D113B356Ce408667aa6433589CeCBDcA", "role": "target", "symbol": "ELSA" },
+    { "address": "0x5bE26527e817998A7206475496fDE1E68957c5A6", "role": "target", "symbol": "USDY" },
+    { "address": "0xd81a4aDea9932a6BDba0bDBc8C5Fd4C78e5A09f1", "role": "target", "symbol": "VOOI" },
+    { "address": "0x953707d7A1cB30cc5C636bDA8EaeBe410341eB14", "role": "target", "symbol": "wHOODx" },
+    { "address": "0xA90872ACa656eBE47bDEBF3B19Ec9Dd9C5ADC7f8", "role": "target", "symbol": "wCRCLx" },
+    { "address": "0x266E5923F6118F8b340cA5a23AE7f71897361476", "role": "target", "symbol": "wMSTRx" },
+    { "address": "0x93E62845C1DD5822EbC807ab71A5Fb750DecD15A", "role": "target", "symbol": "wNVDAx" },
+    { "address": "0x43680aBF18cf54898Be84C6eF78237CFBD441883", "role": "target", "symbol": "wTSLAx" },
+    { "address": "0x5AA7649fdbDa47De64A07aC81D64B682AF9C0724", "role": "target", "symbol": "wAAPLx" },
+    { "address": "0x4E41a262cAA93C6575d336E0a4eb79f3c67caa06", "role": "target", "symbol": "wMETAx" }
+  ],
+  "deny": []
+}

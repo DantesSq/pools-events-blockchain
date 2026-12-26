@@ -10,12 +10,15 @@ import { UNIV2_SYNC_EVENT } from "@/pools/v2/protocols/univ2-abi";
 import { ARBITRUM } from "../arbitrum";
 import { BASE } from "../base";
 import { BSC } from "../bsc";
+import { CHILIZ } from "../chiliz";
+import { KUB } from "../kub";
+import { MANTLE } from "../mantle";
 import { ETHEREUM } from "../ethereum";
 import { POLYGON } from "../polygon";
 import { ROBINHOOD } from "../robinhood";
 import type { ChainConfig, RpcRole } from "../types";
 
-const CHAINS = [ETHEREUM, BSC, BASE, ROBINHOOD, POLYGON, ARBITRUM];
+const CHAINS = [ETHEREUM, BSC, BASE, ROBINHOOD, POLYGON, ARBITRUM, CHILIZ, MANTLE, KUB];
 const hosts = (config: ChainConfig, role: RpcRole) => config.rpcs.filter(({ roles }) => roles.includes(role)).map(({ url }) => new URL(url).host);
 
 describe("endpoint roles", () => {

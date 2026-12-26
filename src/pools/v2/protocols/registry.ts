@@ -3,6 +3,7 @@ import type { V2Deployment } from "../core/types";
 import type { V2Protocol } from "./protocol";
 import { AERODROME_V2 } from "./aerodrome/protocol";
 import { CAMELOT_V2 } from "./camelot/protocol";
+import { KAYEN_V2 } from "./kayen/protocol";
 import { PANCAKESWAP_V2 } from "./pancakeswap/protocol";
 import { QUICKSWAP_V2 } from "./quickswap/protocol";
 import { RAMSES_V2 } from "./ramses/protocol";
@@ -28,6 +29,7 @@ export const V2_PROTOCOLS = {
   quickswap: QUICKSWAP_V2,
   camelot: CAMELOT_V2,
   ramses: RAMSES_V2,
+  kayen: KAYEN_V2,
 } as const satisfies Record<string, V2Protocol>;
 
 export type V2ProtocolId = keyof typeof V2_PROTOCOLS;

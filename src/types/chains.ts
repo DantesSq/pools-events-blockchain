@@ -13,4 +13,4 @@ export type NormalizedChain =
   | "ATOM" | "EVMOS" | "KUJIRA" | "NEUTRON" | "TIA" | "STARGAZE" | "SEDA"
   | "DYMENSION" | "PROVENANCE" | "NOBLE" | "PYTHNET" | "CHZ" | "ADA" | "XLM"
   | "FIL" | "FILEVM" | "OKTC" | "NEO3" | "XRP" | "IOTA" | "ONT" | "MANTRA" | "VANRY" | "BCH"
-  | "DOT" | "WARDEN" | "MAPO";
+  | "DOT" | "WARDEN" | "MAPO" | "KUB";

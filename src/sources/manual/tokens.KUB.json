@@ -1,0 +1,8 @@
+{
+  "allow": [
+    { "address": "0x67eBD850304c70d983B2d1b93ea79c7CD6c3F6b5", "role": "hub", "symbol": "KKUB" },
+    { "address": "0x21CdC3706B8C7B1836Df0E533Dd884069521350B", "role": "hub", "symbol": "USDT", "stablecoin": true },
+    { "address": "0x31929a0fd776F971C5dd14bF03e1F9fF69D9c91c", "role": "hub", "symbol": "USDC.e", "stablecoin": true }
+  ],
+  "deny": []
+}

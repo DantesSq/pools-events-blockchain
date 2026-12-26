@@ -1,0 +1,24 @@
+{
+  "allow": [
+    { "address": "0x677F7e16C7Dd57be1D4C8aD1244883214953DC47", "role": "hub", "symbol": "wCHZ" },
+    { "address": "0xFe1d4A935df7A4A52F835f6104C97AF9D72217f2", "role": "target", "symbol": "PSG" },
+    { "address": "0x1589248b4B61ed472cc21CA1F2114d93ab6910D5", "role": "target", "symbol": "BAR" },
+    { "address": "0x1b3385A26214057bB7e27c173ee2D14201752e73", "role": "target", "symbol": "INTER" },
+    { "address": "0x770da1e5dDB22f3Ccc2482493BD9B10A7A8A38Ae", "role": "target", "symbol": "GAL" },
+    { "address": "0x7Bd6242D775fAEf1d50B2aA18C2FBF329BDDF295", "role": "target", "symbol": "CITY" },
+    { "address": "0x76088F3eD5dC655De9295D93868ec1EeC654A615", "role": "target", "symbol": "AFC" },
+    { "address": "0x0Ac7bf9783CA1dcd86A39B5a2607160D29256EB0", "role": "target", "symbol": "ASR" },
+    { "address": "0xeAf368DAdC22524deF47E8A1C26bFC17AC16E6F5", "role": "target", "symbol": "JUV" },
+    { "address": "0x062F6004FD0BF204D272Ff115E5b84F7A01489D1", "role": "target", "symbol": "ACM" },
+    { "address": "0x90593E9602b38A0D5b63d9f34AC3560798cEE7d4", "role": "target", "symbol": "NAP" },
+    { "address": "0xb3f2E39Acc68F98229B2587361a8cE30aCDf0442", "role": "target", "symbol": "OG" },
+    { "address": "0x7da0eB973D982FFcA095E80437F5e37459a95C67", "role": "target", "symbol": "ATM" },
+    { "address": "0xEff432433Dd57AdFA37004af00DB148F9407e7bD", "role": "target", "symbol": "TRA" },
+    { "address": "0x4394886B1eec08Fe88681462914702dC99D97Eb7", "role": "target", "symbol": "ARG" },
+    { "address": "0xBfF8FaBb04f6494fe393EB7416A698869569A310", "role": "target", "symbol": "MENGO" },
+    { "address": "0x013F2407c6eF765F1199f8818B805121F269F5b8", "role": "target", "symbol": "POR" },
+    { "address": "0xd699ACD21011c20381E5138A430bb0d7b6E9BC7F", "role": "target", "symbol": "SPURS" },
+    { "address": "0x60F397acBCfB8f4e3234C659A3E10867e6fA6b67", "role": "target", "symbol": "PEPPER" }
+  ],
+  "deny": []
+}

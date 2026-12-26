@@ -108,8 +108,8 @@ export const BASE: ChainConfig = {
     {
       url: "https://gateway.tenderly.co/public/base",
       roles: ["logs"],
-      // 0.25 a second is what the new VPS's 30-minute run held without a refusal; the old VPS's IP
-      // was refused everything, for a reason never found, so a catch-up does not burst at 3
+      // UNTESTED at this pace: the new VPS's 30-minute run held 0.25 a second without a refusal. The
+      // old VPS's IP was refused everything, for a reason never found, so a catch-up does not burst at 3
       maxRequestsPerSecond: 1,
       measured: {
         probedAt: "2026-12-24",

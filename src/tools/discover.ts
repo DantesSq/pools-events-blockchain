@@ -66,6 +66,10 @@ const HYPERSYNC_URLS: Partial<Record<NormalizedChain, string>> = {
   // from Envio's list of networks (2026-12-23); neither has answered a request of this tool yet
   ARBITRUM: "https://arbitrum.hypersync.xyz",
   POLYGON: "https://polygon.hypersync.xyz",
+  // answered `/height` with the chain's head on 2026-12-25, as 88888.hypersync.xyz did
+  CHZ: "https://chiliz.hypersync.xyz",
+  // the same on 2026-12-25, as 5000.hypersync.xyz did
+  MANTLE: "https://mantle.hypersync.xyz",
 };
 /** how far behind the head a subgraph may be: an hour, which is 300 of ETH's blocks and 18,000 of Base's */
 const MAX_SUBGRAPH_LAG_MS = 3_600_000;

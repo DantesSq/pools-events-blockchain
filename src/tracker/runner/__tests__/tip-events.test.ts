@@ -25,4 +25,16 @@ describe("the events of a tip read", () => {
     expect(selectors.has(toEventSelector(ALGEBRA_TICK_SPACING_EVENT))).toBe(false);
     expect(new Set(tipEvents("ARBITRUM").map((event) => toEventSelector(event))).has(toEventSelector(ALGEBRA_FACTORY_POOL_EVENT))).toBe(true);
   });
+
+  it("hold no Sync on a chain that registers no v2 DEX", () => {
+    const selectors = new Set(tipEvents("MANTLE").map((event) => toEventSelector(event)));
+    expect(new Set(discoveryDeployments("MANTLE").map(({ target }) => target.family))).toEqual(new Set(["v3"]));
+    const readers = [...v3StateEvents("MANTLE").events, ...discoveryDeployments("MANTLE").map(({ creationEvent }) => creationEvent.event)];
+    expect(selectors).toEqual(new Set(readers.map((event) => toEventSelector(event))));
+    expect(selectors.has(toEventSelector(UNIV2_SYNC_EVENT))).toBe(false);
+  });
+
+  it("refuse a chain with nothing registered, whose empty list would ask for every log", () => {
+    expect(() => tipEvents("XRP")).toThrow("No protocol is registered for XRP");
+  });
 });
