@@ -1,4 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
+import { isAddress } from "viem";
 import { getChainConfig } from "@/chains";
 import { migrateWithConsent } from "@/tracker/db/migrate";
 import { closeTrackerDb, openTrackerDb, type TrackerDb } from "@/tracker/db/open";
@@ -45,6 +46,9 @@ import type { NormalizedChain } from "@/types/chains";
  *  - algebra log scans: as v3's, with the CREATE2 address as the only check, since a `Pool` log
  *    carries neither fee nor tick spacing.
  *
+ * `--factory=<address>` names the deployment where a protocol has several on one chain (Aerodrome's
+ * Slipstream on Base has three); without it such a run stops and lists them.
+ *
  * Both budgets are required. Requests count individual RPC actions (including batch members and
  * failed attempts) and subgraph or HyperSync HTTP attempts. Time and signal stops prevent new requests;
  * in-flight requests may finish within their client timeout, preserving committed progress.
@@ -58,8 +62,9 @@ import type { NormalizedChain } from "@/types/chains";
  */
 const FAMILIES = ["v2", "v3", "v4", "algebra"];
 const usage = `usage: bun --no-env-file src/tools/discover.ts <CHAIN> <${FAMILIES.join("|")}> <protocol> ` +
-  "[--source=logs|subgraph|hypersync | --scan-file=<path>] [--rescan] [--migrate] [--max-range=<blocks>] --max-requests=<N> --max-seconds=<N>";
+  "[--factory=<address>] [--source=logs|subgraph|hypersync | --scan-file=<path>] [--rescan] [--migrate] [--max-range=<blocks>] --max-requests=<N> --max-seconds=<N>";
 const SCAN_FILE_FLAG = "--scan-file=";
+const FACTORY_FLAG = "--factory=";
 const SOURCES = ["logs", "subgraph", "hypersync"] as const;
 const HYPERSYNC_URLS: Partial<Record<NormalizedChain, string>> = {
   BASE: "https://base.hypersync.xyz",
@@ -81,6 +86,7 @@ function parseArgs(args: string[]) {
   const limits = new Map<string, number>();
   let source: (typeof SOURCES)[number] | undefined;
   let scanFile: string | undefined;
+  let factory: string | undefined;
   let rescan = false;
   let allowMigrations = false;
   for (const flag of flags) {
@@ -88,6 +94,9 @@ function parseArgs(args: string[]) {
     if (named) {
       if (source) throw new Error(usage);
       source = named;
+    } else if (flag.startsWith(FACTORY_FLAG)) {
+      if (factory !== undefined || !isAddress(flag.slice(FACTORY_FLAG.length), { strict: false })) throw new Error(usage);
+      factory = flag.slice(FACTORY_FLAG.length).toLowerCase();
     } else if (flag.startsWith(SCAN_FILE_FLAG)) {
       if (scanFile !== undefined || flag === SCAN_FILE_FLAG) throw new Error(usage);
       scanFile = flag.slice(SCAN_FILE_FLAG.length);
@@ -110,18 +119,18 @@ function parseArgs(args: string[]) {
   if (maxRequests === undefined || maxSeconds === undefined) throw new Error(usage);
   if (!Number.isSafeInteger(maxSeconds * 1000)) throw new Error("Time budget is too large");
   if (scanFile !== undefined && (source || rescan)) throw new Error("A scan file is a source of its own and cannot be used for a log rescan");
-  return { chain, family: family!, protocol, source, scanFile, rescan, allowMigrations, maxRequests, maxSeconds, maxRange: limits.get("max-range") };
+  return { chain, family: family!, protocol, factory, source, scanFile, rescan, allowMigrations, maxRequests, maxSeconds, maxRange: limits.get("max-range") };
 }
 
 async function main(args: string[]): Promise<number> {
   if (args.length === 1 && args[0] === "--help") { console.log(usage); return 0; }
-  const { chain, family, protocol, source: requestedSource, scanFile, rescan, allowMigrations, maxRequests, maxSeconds, maxRange } = parseArgs(args);
+  const { chain, family, protocol, factory, source: requestedSource, scanFile, rescan, allowMigrations, maxRequests, maxSeconds, maxRange } = parseArgs(args);
   const config = getChainConfig(chain);
   // The chain's `maxRange` is sized for the runner's widest filter, every family's events at once
   // (Base: 500 blocks). This tool reads one factory's creation events, which an endpoint may serve
   // twenty times as far; each endpoint's measured range for an address filter still caps a page.
   const getLogs = maxRange === undefined ? config.getLogs : { ...config.getLogs, maxRange };
-  const deployment = findDiscoveryDeployment(config.chain, family, protocol);
+  const deployment = findDiscoveryDeployment(config.chain, family, protocol, factory);
   const { target, subgraph } = deployment;
   const mode = scanFile !== undefined ? "scan-file" : requestedSource ?? (rescan || !subgraph ? "logs" : "subgraph");
   if (mode === "subgraph" && (!subgraph || rescan)) {
@@ -136,7 +145,7 @@ async function main(args: string[]): Promise<number> {
   const dbPath = registryDbPath(config);
   const started = Date.now();
   const startedAt = new Date(started).toISOString();
-  const reportPath = `data/discovery.${config.chain}.${family}.${protocol}.${startedAt.replace(/[:.]/g, "-")}.json`;
+  const reportPath = `data/discovery.${config.chain}.${family}.${protocol}${factory ? `.${factory.slice(0, 10)}` : ""}.${startedAt.replace(/[:.]/g, "-")}.json`;
   let sent = 0;
   let subgraphRequests = 0;
   let hyperSyncRequests = 0;

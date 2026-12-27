@@ -1,4 +1,4 @@
-import type { Abi, AbiEvent, Address, Hex } from "viem";
+import type { Abi, AbiEvent, Address, ContractFunctionParameters, Hex } from "viem";
 import type { NormalizedChain } from "@/types/chains";
 import type { V3Deployment, V3DeploymentSet } from "../core/types";
 
@@ -45,6 +45,9 @@ export interface V3Protocol {
    */
   readonly feeReadMethod?: "fee" | "currentFee";
 
+  /** Set where the fee can move while the pool logs nothing: see `V3MovingFees`. */
+  readonly movingFees?: V3MovingFees;
+
   /** The full `slot0`: the shared `V3_POOL_ABI` stops before `feeProtocol`, which then decodes as 0. */
   readonly slot0Abi: Abi;
 
@@ -88,6 +91,24 @@ export interface V3Protocol {
 
   /** A list per chain: Aerodrome runs three Slipstream factories on BASE. Resolve by factory (`v3VenueBySourceId`). */
   readonly chains: Partial<Record<NormalizedChain, V3DeploymentSet>>;
+}
+
+/**
+ * For a fork whose fee can move while the pool logs nothing (Slipstream: a module adds a part that
+ * follows the distance between the tick and its average, so the fee changes with the clock). Such a
+ * fee has to be read every cycle, and that is affordable only for the pools it can move on. The
+ * fork says here how to tell them apart; the others are read in turn, once a minute.
+ */
+export interface V3MovingFees {
+  /** Asked with every page of pool calls: what a pool's own answer is judged against. */
+  venueCalls(deployment: V3Deployment): readonly ContractFunctionParameters[];
+  poolCall(deployment: V3Deployment, pool: Address): ContractFunctionParameters;
+  /** False when the deployment is no longer what the fork describes (another fee module): every pool then counts as moving. An answer is `undefined` where its call failed. */
+  describes(deployment: V3Deployment, venueAnswers: readonly unknown[]): boolean;
+  /** True when it cannot tell: a pool wrongly called steady would be published with an old fee. */
+  moves(deployment: V3Deployment, venueAnswers: readonly unknown[], poolAnswer: unknown): boolean;
+  /** Gas of one call. A page of reads has to stay under an endpoint's gas limit for one `eth_call`. */
+  readonly gas: { readonly movingFee: number; readonly steadyFee: number; readonly poolCall: number };
 }
 
 export interface V3Venue {

@@ -17,7 +17,7 @@ import { registryDb } from "@/tracker/v2/__tests__/fixtures/pairs";
 import { createV2Stream } from "@/tracker/v2/state";
 import { createV3Stream } from "@/tracker/v3/state";
 import { createV4Stream } from "@/tracker/v4/state";
-import { readCoverage } from "../coverage";
+import { coverageLabel, readCoverage } from "../coverage";
 import { expectedStreams, uniqueLabels } from "../expected";
 import { HeadReader } from "../heads";
 
@@ -107,6 +107,14 @@ describe("the discovery coverage the watcher reads", () => {
     } finally {
       writer.close();
     }
+  });
+
+  it("names a protocol's factories apart where a chain has several, so a stopped one is its own problem", () => {
+    const deployments = discoveryDeployments("BASE");
+    const labels = deployments.map((deployment) => coverageLabel(deployment, deployments));
+    expect(new Set(labels).size).toBe(deployments.length);
+    expect(labels).toContain("v3:uniswap");
+    expect(labels.filter((label) => label.startsWith("v3:aerodrome:0x"))).toHaveLength(3);
   });
 
   it("cannot be read from a database that is not there, and none is made", () => {

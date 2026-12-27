@@ -65,6 +65,8 @@ export interface V3Deployment {
   initCodeHash?: `0x${string}`;
   /** ERC-1167 clone forks only — `factory.poolImplementation()`. Drives the derived init code hash. */
   poolImplementation?: Address;
+  /** Slipstream only: `factory.swapFeeModule()` as verified. The factory's owner can replace it, which `V3MovingFees.describes` then reports. */
+  feeModule?: Address;
   positionManager: Address;
   quoter: Address;
   router: Address;

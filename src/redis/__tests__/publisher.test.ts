@@ -1,17 +1,23 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { toHex, zeroAddress, type Address } from "viem";
+import { SLIPSTREAM_CREATED_3 } from "@/pools/v3/protocols/aerodrome/__fixtures__/pool-created";
+import { AERODROME_SLIPSTREAM_BASE_3 } from "@/pools/v3/protocols/aerodrome/chains/base";
 import { swapEvent } from "@/pools/v3/protocols/uniswap/__fixtures__/pool-events";
 import { getSqrtRatioAtTick } from "@/pools/v3/core/tick-math";
-import { discoveryDeployments } from "@/tracker/discovery/targets";
+import { listPoolsByTokens } from "@/tracker/db/repositories/pools";
+import { decodeCreationLog } from "@/tracker/discovery/creation-logs";
+import { discoveryDeployments, findDiscoveryDeployment } from "@/tracker/discovery/targets";
 import type { RegistryRecord } from "@/tracker/discovery/types";
 import type { BlockHeader } from "@/tracker/logs/types";
-import { branch, log } from "@/tracker/state/__tests__/fixtures/chain";
+import { branch, chainHarness, log } from "@/tracker/state/__tests__/fixtures/chain";
 import type { StateLog } from "@/tracker/state/stream";
 import type { PoolId } from "@/tracker/state/undo-journal";
 import type { TokenMetadata } from "@/tracker/tokens";
 import type { FactoryFee } from "@/tracker/v2/fees/factory-fees";
 import { createV2Stream, type V2TrackedState } from "@/tracker/v2/state";
 import { DAI, record, registryDb, syncLog, TGT, token, USDC, WETH, whitelist } from "@/tracker/v2/__tests__/fixtures/pairs";
+import { V3PoolFees } from "@/tracker/v3/fees/pool-fees";
+import { selectV3Eligible } from "@/tracker/v3/selection/eligible";
 import { createV3Stream, type V3TrackedState } from "@/tracker/v3/state";
 import { v3Pool } from "@/tracker/v3/__tests__/fixtures/registry";
 import { createV4Stream, type V4TrackedState } from "@/tracker/v4/state";
@@ -294,6 +300,52 @@ maybe("Redis publisher", () => {
     }
     expect(new Set(forks.map(({ sourceAddress }) => sourceAddress)).size).toBe(3);
     expect(await head("v3")).toMatchObject({ stream: "v3", pools: 3 });
+  });
+
+  it("takes a Slipstream pool from its creation log to its record: held back until its fee is read, published at a fee of zero, rewritten when the fee moves", async () => {
+    const deployment = findDiscoveryDeployment("BASE", "v3", "aerodrome", AERODROME_SLIPSTREAM_BASE_3.factory);
+    const factory = deployment.target.sourceAddress;
+    const { record: created } = decodeCreationLog(deployment, { ...log(chain[9]!), address: factory, blockNumber: 75_995_608n, ...SLIPSTREAM_CREATED_3 });
+    expect(created).toMatchObject({ chain: "BASE", family: "v3", protocol: "aerodrome", sourceAddress: factory, fee: null, tickSpacing: 150, createdBlock: 75_995_608n });
+    const id = created.poolId as PoolId;
+
+    const db = registryDb([created]);
+    const rows = listPoolsByTokens(db, { chain: "BASE", family: "v3" }, [created.token0, created.token1]);
+    const eligible = selectV3Eligible(rows, whitelist([[created.token0, "hub"], [created.token1, "target"]]), "BASE");
+    expect([...eligible.keys()]).toEqual([id]);
+
+    const rpc = chainHarness(branch(1));
+    let answer: number | "revert" = "revert";
+    rpc.onMulticall((query) => query.contracts.map(({ functionName }) => {
+      if (functionName === "swapFeeModule") return { status: "success", result: AERODROME_SLIPSTREAM_BASE_3.feeModule };
+      if (functionName === "defaultScalingFactor") return { status: "success", result: 0n };
+      if (functionName === "dynamicFeeConfig") return { status: "success", result: [420, 2_000, 0n, false, 0] };
+      return answer === "revert" ? { status: "failure", error: new Error("reverted") } : { status: "success", result: answer };
+    }));
+    const fees = new V3PoolFees({ pool: rpc.pool, config: { chain: "BASE", multicall3: rpc.config.multicall3, blockTimeMs: 200 }, log: quiet });
+    const readFees = (block: bigint) => fees.update([id], () => rows, { number: block, hash: chain[9]!.hash });
+
+    const band = { lower: -300, upper: 300, sorted: [-150, 150], ticks: new Map([
+      [-150, { liquidityGross: 1_000n, liquidityNet: 1_000n }], [150, { liquidityGross: 1_000n, liquidityNet: -1_000n }]]) };
+    const state: V3TrackedState = { sqrtPriceX96: 2n ** 96n, tick: 0, fee: eligible.get(id)!.fee, liquidity: 1_000n, blockNumber: 9n, band };
+    const stream = createV3Stream({ chain: "BASE", reorgDepth: 4, initial: { cursor: chain[9]!, states: new Map([[id, state]]) } });
+    const p = publisher([], { chain: "BASE", db, tokens: new Map([[created.token0, metadata(18, "A")], [created.token1, metadata(6, "B")]]) });
+    const published = async () => parsePool(await redis.get(poolKey("BASE", "v3", id))) as WireV3Pool | null;
+
+    await readFees(1_000n);
+    expect(await p.publishV3(stream, timed(9), fees)).toEqual({ kind: "published", records: 0, removed: 0 });
+    expect(await published()).toBeNull();
+
+    // the fee module's 420 is its mark for a pool that charges nothing, which `fee()` answers as 0. Base makes 300 blocks a minute.
+    answer = 0;
+    await readFees(1_300n);
+    expect(await p.publishV3(stream, timed(9), fees)).toEqual({ kind: "published", records: 1, removed: 0 });
+    expect(await published()).toMatchObject({ chain: "BASE", family: "v3", protocol: "aerodrome", factory, fee: 0, tickSpacing: 150, liquidity: "1000" });
+
+    answer = 131;
+    await readFees(1_600n);
+    expect(await p.publishV3(stream, timed(9), fees)).toEqual({ kind: "published", records: 1, removed: 0 });
+    expect(await published()).toMatchObject({ fee: 131, tickSpacing: 150 });
   });
 
   it("leaves out a v3 pool without liquidity, without a band, or with a state seen to be wrong, until liquidity arrives", async () => {

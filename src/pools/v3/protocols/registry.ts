@@ -1,6 +1,7 @@
 import type { NormalizedChain } from "@/types/chains";
 import type { V3Deployment } from "../core/types";
 import type { V3Protocol, V3Venue } from "./protocol";
+import { AERODROME_SLIPSTREAM } from "./aerodrome/protocol";
 import { AGNI_V3 } from "./agni/protocol";
 import { FLUXION_V3 } from "./fluxion/protocol";
 import { KAYEN_V3 } from "./kayen/protocol";
@@ -23,7 +24,7 @@ import { UNISWAP_V3 } from "./uniswap/protocol";
 // export const V3_PROTOCOLS = {
 //   uniswap: UNISWAP_V3
 // } as const satisfies Record<string, V3Protocol>;
-export const V3_PROTOCOLS: readonly V3Protocol[] = [UNISWAP_V3, SUSHISWAP_V3, PANCAKESWAP_V3, RAMSES_V2_CL, RAMSES_V3, KAYEN_V3, AGNI_V3, FLUXION_V3, KUBLERX_V3];
+export const V3_PROTOCOLS: readonly V3Protocol[] = [UNISWAP_V3, SUSHISWAP_V3, PANCAKESWAP_V3, RAMSES_V2_CL, RAMSES_V3, KAYEN_V3, AGNI_V3, FLUXION_V3, KUBLERX_V3, AERODROME_SLIPSTREAM];
 
 // V3Venue lives next to the accessors that interpret it (venuePoolKeys / venueTickSpacingFor);
 // re-exported here so no import site had to move.

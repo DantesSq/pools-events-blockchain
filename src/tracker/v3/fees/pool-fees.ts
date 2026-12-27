@@ -1,20 +1,16 @@
-import { parseAbi, type ContractFunctionParameters } from "viem";
+import type { ContractFunctionParameters } from "viem";
 import type { ChainConfig } from "@/chains/types";
 import { allV3Venues, type V3Venue } from "@/pools/v3/protocols/registry";
-import { underFeeCap } from "../../clmm/fee-cap";
 import type { TokenPairPool } from "../../db/repositories/pools";
 import type { BlockRef } from "../../discovery/types";
 import { multicallAt } from "../../providers/multicall";
 import type { RpcPool } from "../../providers/pool";
 import type { PoolId } from "../../state/undo-journal";
+import { feeOf, V3_FEE_READ_ABI } from "./fee-answer";
+import { hasMovingFees, MovingFees } from "./moving-fees";
 
 /** Polled once a minute, mirroring v2's `FactoryFees` (D71). */
 const FEE_READ_INTERVAL_MS = 60_000;
-
-const V3_FEE_READ_ABI = parseAbi([
-  "function fee() view returns (uint24)",
-  "function currentFee() view returns (uint24)",
-]);
 
 /** Live fee in hundredths of a bip (out of 1,000,000). Replaced only when it changes so object identity signals a change. */
 export type V3PoolFee = Readonly<{ fee: number }>;
@@ -24,7 +20,8 @@ type Subject = { method: "fee" | "currentFee" };
 /**
  * Polls the live swap fee of tracked v3 pools whose protocol has `feeMutability: "mutable"`
  * (Ramses V2 CL via `currentFee()`, Ramses V3 CL via `fee()`). Immutable v3 forks (Uniswap,
- * SushiSwap, PancakeSwap) are skipped with zero RPC calls.
+ * SushiSwap, PancakeSwap) are skipped with zero RPC calls. The pools of a fork that declares
+ * `movingFees` (Slipstream) are handed to `MovingFees`, which reads them on its own schedule.
  *
  * A pool whose fee read fails or returns a fee at or above D60's 50% cap has its entry removed so
  * the publisher withdraws its Redis record until a later sweep reads a valid fee.
@@ -36,8 +33,9 @@ export class V3PoolFees {
   private readonly every: bigint;
   /** keyed by lowercased factory address */
   private readonly venues: ReadonlyMap<string, V3Venue>;
-  /** null: a pool of an immutable v3 fork */
+  /** null: a pool of an immutable v3 fork, or one that `moving` holds */
   private readonly subjects = new Map<PoolId, Subject | null>();
+  private readonly moving: MovingFees;
   private readonly fees = new Map<PoolId, V3PoolFee>();
   private failed = new Set<PoolId>();
   private readAt: bigint | undefined;
@@ -58,10 +56,11 @@ export class V3PoolFees {
         .filter(({ protocol, deployment }) => deployment.chain === config.chain && protocol.feeMutability === "mutable")
         .map((venue) => [venue.deployment.factory.toLowerCase(), venue]),
     );
+    this.moving = new MovingFees({ pool, config, every: this.every, log });
   }
 
   get(poolId: PoolId): V3PoolFee | undefined {
-    return this.fees.get(poolId);
+    return this.fees.get(poolId) ?? this.moving.get(poolId);
   }
 
   async update(tracked: Iterable<PoolId>, registry: () => readonly TokenPairPool[], at: Readonly<BlockRef>): Promise<void> {
@@ -71,7 +70,11 @@ export class V3PoolFees {
       if (!held.has(poolId)) this.forget(poolId);
     }
     this.classify([...held].filter((poolId) => !this.subjects.has(poolId)), registry);
+    await this.sweep(at);
+    await this.moving.update(at);
+  }
 
+  private async sweep(at: Readonly<BlockRef>): Promise<void> {
     const due = this.readAt === undefined || at.number - this.readAt >= this.every || at.number < this.readAt;
     const reads: [PoolId, Subject][] = [];
     for (const [poolId, subject] of this.subjects) {
@@ -94,6 +97,7 @@ export class V3PoolFees {
     this.subjects.delete(poolId);
     this.fees.delete(poolId);
     this.failed.delete(poolId);
+    this.moving.forget(poolId);
   }
 
   private classify(unknown: readonly PoolId[], registry: () => readonly TokenPairPool[]): void {
@@ -103,6 +107,11 @@ export class V3PoolFees {
       const row = rows.get(poolId);
       if (!row) continue;
       const venue = this.venues.get(row.sourceAddress.toLowerCase());
+      if (venue && hasMovingFees(venue)) {
+        this.moving.add(poolId, venue);
+        this.subjects.set(poolId, null);
+        continue;
+      }
       this.subjects.set(poolId, venue ? { method: venue.protocol.feeReadMethod ?? "fee" } : null);
     }
   }
@@ -120,9 +129,8 @@ export class V3PoolFees {
     if (all) this.failed = new Set();
     for (let i = 0; i < reads.length; i++) {
       const [poolId] = reads[i]!;
-      const answer = answers[i]!;
-      const fee = answer.status === "success" ? Number(answer.result) : NaN;
-      if (!Number.isInteger(fee) || fee < 0 || !underFeeCap(fee)) {
+      const fee = feeOf(answers[i]!);
+      if (fee === undefined) {
         this.fees.delete(poolId);
         this.failed.add(poolId);
         continue;

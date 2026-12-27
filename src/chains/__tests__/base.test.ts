@@ -4,6 +4,7 @@ import { AERODROME_POOL_CREATED_EVENT, AERODROME_SYNC_EVENT } from "@/pools/v2/p
 import { solidlyCloneInitCodeHash } from "@/pools/v2/protocols/create2";
 import { lookupRegisteredV2Factory } from "@/pools/v2/protocols/factory-index";
 import { resolveV2Venue } from "@/pools/v2/protocols/registry";
+import { SLIPSTREAM_POOL_CREATED_EVENT } from "@/pools/v3/protocols/aerodrome/abi";
 import { venuePoolKeys, venueTickSpacingFor } from "@/pools/v3/protocols/protocol";
 import { resolveV3Venue, v3VenueBySourceId } from "@/pools/v3/protocols/registry";
 import { PANCAKESWAP_V3_ETH } from "@/pools/v3/protocols/pancakeswap/chains/ethereum";
@@ -59,19 +60,20 @@ describe("BASE's block settings", () => {
 });
 
 describe("BASE's contracts", () => {
-  it("are discovered from the first blocks found on chain on 2026-12-17, Aerodrome's a day later", () => {
+  it("are discovered from the first blocks found on chain on 2026-12-17, Aerodrome's a day later, Slipstream's three factories on 2026-12-27", () => {
     const found = discoveryDeployments("BASE").map(({ target, deployBlock }) => [`${target.family}:${target.protocol}`, deployBlock]);
     expect(found).toEqual([
       ["v2:uniswap", 6_601_915n], ["v2:sushiswap", 2_631_214n], ["v2:aerodrome", 3_200_559n],
       ["v3:uniswap", 1_371_680n], ["v3:sushiswap", 1_759_510n], ["v3:pancakeswap", 2_912_007n],
+      ["v3:aerodrome", 13_843_704n], ["v3:aerodrome", 36_953_918n], ["v3:aerodrome", 44_394_724n],
       ["v4:uniswap", 25_350_988n],
     ]);
     expect(stateStreamScopes("BASE").map(({ family }) => family)).toEqual(["v2", "v3", "v4"]);
   });
 
-  it("ask the tip for ETH's events and Aerodrome's two: its own Sync and its factory's PoolCreated", () => {
+  it("ask the tip for ETH's events and Aerodrome's three: its own Sync and the PoolCreated of its v2 and Slipstream factories", () => {
     const selectors = (chain: "BASE" | "ETH") => tipEvents(chain).map((event) => toEventSelector(event));
-    const aerodrome = [toEventSelector(AERODROME_SYNC_EVENT), toEventSelector(AERODROME_POOL_CREATED_EVENT)];
+    const aerodrome = [AERODROME_SYNC_EVENT, AERODROME_POOL_CREATED_EVENT, SLIPSTREAM_POOL_CREATED_EVENT].map((event) => toEventSelector(event));
     expect(selectors("ETH").filter((selector) => aerodrome.includes(selector))).toEqual([]);
     expect(new Set(selectors("BASE"))).toEqual(new Set([...selectors("ETH"), ...aerodrome]));
     expect(v3StateEvents("BASE").events.map((event) => toEventSelector(event))).toEqual(v3StateEvents("ETH").events.map((event) => toEventSelector(event)));
