@@ -6,9 +6,11 @@ import { v3VenueBySourceId } from "../registry";
 import { UNISWAP_V3_POOL_CREATED_EVENT } from "../uniswap/abi";
 import { SLIPSTREAM_CREATED_1, SLIPSTREAM_CREATED_3 } from "./__fixtures__/pool-created";
 import { SLIPSTREAM_POOL_CREATED_EVENT } from "./abi";
-import { AERODROME_SLIPSTREAM_BASE_1, AERODROME_SLIPSTREAM_BASE_2, AERODROME_SLIPSTREAM_BASE_3 } from "./chains/base";
+import { AERODROME_SLIPSTREAM_BASE_1, AERODROME_SLIPSTREAM_BASE_2, AERODROME_SLIPSTREAM_BASE_3, AERODROME_SLIPSTREAM_BASE_4 } from "./chains/base";
 import { decodeSlipstreamPoolCreated } from "./events";
-import { slipstreamDescribes, slipstreamFeeMoves, slipstreamPoolCall, slipstreamVenueCalls } from "./fees";
+import { slipstreamDescribes, slipstreamFeeKind, slipstreamPoolCalls, slipstreamVenueCalls } from "./fees";
+import { slipstreamHookDescribes, slipstreamHookFeeKind, slipstreamHookPoolCalls, slipstreamHookVenueCalls } from "./hook-fees";
+import { SLIPSTREAM_MOVING_FEES } from "./moving-fees";
 import { AERODROME_SLIPSTREAM } from "./protocol";
 
 const WETH: Address = "0x4200000000000000000000000000000000000006";
@@ -81,9 +83,22 @@ describe("Aerodrome Slipstream", () => {
     expect(events).toHaveLength(4);
   });
 
-  it("is three deployments on Base, each found by its factory", () => {
-    expect(() => findDiscoveryDeployment("BASE", "v3", "aerodrome")).toThrow("3 v3 aerodrome deployments on BASE");
-    for (const deployment of [AERODROME_SLIPSTREAM_BASE_1, AERODROME_SLIPSTREAM_BASE_2, AERODROME_SLIPSTREAM_BASE_3]) {
+  it("derives the fourth factory's pools, clones of another implementation under the same salt", () => {
+    // `getPool(WETH, USDC, spacing)` on Base at block 76,012,097
+    const pools: [number, Address][] = [
+      [1, "0x20023Ded8b82E1E7157734C730121A831EF08447"],
+      [50, "0x4A7af46bC8aBc00048c6c7920a1488DAF568366c"],
+      [100, "0x2A430bEbD2082d8e05D56d64DEDE8944279bbC24"],
+    ];
+    for (const [spacing, pool] of pools) {
+      expect(AERODROME_SLIPSTREAM.poolAddress(AERODROME_SLIPSTREAM_BASE_4, USDC, WETH, spacing)).toBe(pool);
+    }
+    expect(AERODROME_SLIPSTREAM.tickSpacingFor(250)).toBe(250);
+  });
+
+  it("is four deployments on Base, each found by its factory", () => {
+    expect(() => findDiscoveryDeployment("BASE", "v3", "aerodrome")).toThrow("4 v3 aerodrome deployments on BASE");
+    for (const deployment of [AERODROME_SLIPSTREAM_BASE_1, AERODROME_SLIPSTREAM_BASE_2, AERODROME_SLIPSTREAM_BASE_3, AERODROME_SLIPSTREAM_BASE_4]) {
       const found = findDiscoveryDeployment("BASE", "v3", "aerodrome", deployment.factory);
       expect(found.deployBlock).toBe(deployment.deployBlock);
       expect(toEventSelector(found.creationEvent.event)).toBe(CREATED_TOPIC);
@@ -105,28 +120,86 @@ describe("which Slipstream fees move", () => {
       [deployment.factory, "swapFeeModule"],
       [module, "defaultScalingFactor"],
     ]);
-    const call = slipstreamPoolCall(deployment, WETH);
-    expect([call.address, call.functionName, call.args]).toEqual([module, "dynamicFeeConfig", [WETH]]);
+    expect(slipstreamPoolCalls(deployment, WETH).map(({ address, functionName, args }) => [address, functionName, args])).toEqual([
+      [module, "dynamicFeeConfig", [WETH]],
+    ]);
   });
 
   it("calls a pool moving for its own scaling factor, the module's default, or an initial fee", () => {
-    expect(slipstreamFeeMoves(deployment, venue, moving)).toBe(true);
-    expect(slipstreamFeeMoves(deployment, venue, steady)).toBe(false);
-    expect(slipstreamFeeMoves(deployment, [deployment.feeModule, 1n], steady)).toBe(true);
-    expect(slipstreamFeeMoves(deployment, venue, [80, 0, 0n, true, 50])).toBe(true);
+    expect(slipstreamFeeKind(deployment, venue, [moving])).toBe("moving");
+    expect(slipstreamFeeKind(deployment, venue, [steady])).toBe("steady");
+    expect(slipstreamFeeKind(deployment, [deployment.feeModule, 1n], [steady])).toBe("moving");
+    expect(slipstreamFeeKind(deployment, venue, [[80, 0, 0n, true, 50]])).toBe("moving");
   });
 
-  it("calls a pool moving when it cannot tell", () => {
-    expect(slipstreamFeeMoves(deployment, venue, undefined)).toBe(true);
-    expect(slipstreamFeeMoves(deployment, venue, [80, 0, 0n])).toBe(true);
-    expect(slipstreamFeeMoves(deployment, [undefined, 0n], steady)).toBe(true);
-    expect(slipstreamFeeMoves(deployment, [deployment.feeModule, undefined], steady)).toBe(true);
-    expect(slipstreamFeeMoves(deployment, [AERODROME_SLIPSTREAM_BASE_2.feeModule, 0n], steady)).toBe(true);
+  it("calls a pool moving when it cannot tell, and never withheld: `fee()` is what a swap pays whatever the module", () => {
+    expect(slipstreamFeeKind(deployment, venue, [undefined])).toBe("moving");
+    expect(slipstreamFeeKind(deployment, venue, [[80, 0, 0n]])).toBe("moving");
+    expect(slipstreamFeeKind(deployment, [undefined, 0n], [steady])).toBe("moving");
+    expect(slipstreamFeeKind(deployment, [deployment.feeModule, undefined], [steady])).toBe("moving");
+    expect(slipstreamFeeKind(deployment, [AERODROME_SLIPSTREAM_BASE_2.feeModule, 0n], [steady])).toBe("moving");
   });
 
   it("knows its fee module by address, whatever the case", () => {
     expect(slipstreamDescribes(deployment, [deployment.feeModule!.toLowerCase(), 0n])).toBe(true);
     expect(slipstreamDescribes(deployment, [AERODROME_SLIPSTREAM_BASE_2.feeModule, 0n])).toBe(false);
     expect(slipstreamDescribes(deployment, [])).toBe(false);
+  });
+});
+
+describe("which of the fourth factory's pools have a fee to publish", () => {
+  const deployment = AERODROME_SLIPSTREAM_BASE_4;
+  const [free, taxed] = deployment.swapHooks!;
+  // each hook's `mevTaxModule`, `defaultScalingFactor` and its module's `priorityFeeMultiplier`, block 76,012,097
+  const venue = [free!.mevTaxModule, 0n, 0n, taxed!.mevTaxModule, 0n, 350_000n];
+  // `dynamicFeeConfig` of WETH/USDC spacing 50 and of a pool nobody set, on the first hook
+  const moving = [260, 3000, 41_600_000n, false, 0];
+  const steady = [0, 0, 0n, false, 0];
+  const POOL: Address = "0x4A7af46bC8aBc00048c6c7920a1488DAF568366c";
+
+  it("asks each registered hook for its tax module and default, each module for its multiplier, and for a pool its hook and both hooks' settings", () => {
+    expect(slipstreamHookVenueCalls(deployment).map(({ address, functionName }) => [address, functionName])).toEqual([
+      [free!.hook, "mevTaxModule"], [free!.hook, "defaultScalingFactor"], [free!.mevTaxModule, "priorityFeeMultiplier"],
+      [taxed!.hook, "mevTaxModule"], [taxed!.hook, "defaultScalingFactor"], [taxed!.mevTaxModule, "priorityFeeMultiplier"],
+    ]);
+    expect(slipstreamHookPoolCalls(deployment, POOL).map(({ address, functionName, args }) => [address, functionName, args])).toEqual([
+      [deployment.factory, "getPoolSwapHook", [POOL]],
+      [free!.hook, "dynamicFeeConfig", [POOL]],
+      [taxed!.hook, "dynamicFeeConfig", [POOL]],
+    ]);
+  });
+
+  it("gives a pool on the hook that taxes nothing its kind from that hook's setting", () => {
+    expect(slipstreamHookFeeKind(deployment, venue, [free!.hook, moving, steady])).toBe("moving");
+    expect(slipstreamHookFeeKind(deployment, venue, [free!.hook.toLowerCase(), steady, moving])).toBe("steady");
+    expect(slipstreamHookFeeKind(deployment, [free!.mevTaxModule, 5n, 0n, ...venue.slice(3)], [free!.hook, steady, steady])).toBe("moving");
+    expect(slipstreamHookFeeKind(deployment, venue, [free!.hook, undefined, steady])).toBe("moving");
+  });
+
+  it("withholds a pool on the taxed hook, on a hook nobody registered, and when its hook is not answered", () => {
+    expect(slipstreamHookFeeKind(deployment, venue, [taxed!.hook, steady, moving])).toBe("withheld");
+    expect(slipstreamHookFeeKind(deployment, venue, [WETH, moving, moving])).toBe("withheld");
+    expect(slipstreamHookFeeKind(deployment, venue, [undefined, moving, moving])).toBe("withheld");
+  });
+
+  it("withholds every pool of a hook whose tax was switched on or whose module was replaced, and gives the taxed hook's back when its tax is off", () => {
+    expect(slipstreamHookFeeKind(deployment, [free!.mevTaxModule, 0n, 1n, ...venue.slice(3)], [free!.hook, steady, steady])).toBe("withheld");
+    expect(slipstreamHookFeeKind(deployment, [taxed!.mevTaxModule, 0n, 0n, ...venue.slice(3)], [free!.hook, steady, steady])).toBe("withheld");
+    expect(slipstreamHookFeeKind(deployment, [free!.mevTaxModule, 0n, undefined, ...venue.slice(3)], [free!.hook, steady, steady])).toBe("withheld");
+    expect(slipstreamHookFeeKind(deployment, [...venue.slice(0, 3), taxed!.mevTaxModule, 0n, 0n], [taxed!.hook, steady, moving])).toBe("moving");
+  });
+
+  it("is as described while each hook names its registered module, taxed or not", () => {
+    expect(slipstreamHookDescribes(deployment, venue)).toBe(true);
+    expect(slipstreamHookDescribes(deployment, [...venue.slice(0, 3), free!.mevTaxModule, 0n, 350_000n])).toBe(false);
+    expect(slipstreamHookDescribes(deployment, venue.slice(0, 3))).toBe(false);
+  });
+
+  it("is told from the older factories by its hooks, and budgets a steady read like a moving one", () => {
+    expect(SLIPSTREAM_MOVING_FEES.poolCalls(deployment, POOL)).toHaveLength(3);
+    expect(SLIPSTREAM_MOVING_FEES.poolCalls(AERODROME_SLIPSTREAM_BASE_1, POOL)).toHaveLength(1);
+    expect(SLIPSTREAM_MOVING_FEES.kind(deployment, venue, [taxed!.hook, steady, steady])).toBe("withheld");
+    expect(SLIPSTREAM_MOVING_FEES.gas(deployment)).toEqual({ movingFee: 200_000, steadyFee: 200_000, poolCall: 10_000 });
+    expect(SLIPSTREAM_MOVING_FEES.gas(AERODROME_SLIPSTREAM_BASE_1).steadyFee).toBe(40_000);
   });
 });

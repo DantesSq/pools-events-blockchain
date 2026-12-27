@@ -4,7 +4,8 @@ import type { V3Deployment } from "../../../core/types";
 
 /**
  * Aerodrome Slipstream on BASE: three factories, all listed by Aerodrome's FactoryRegistry
- * (`0x5C3F…37C0`, `poolFactories()`), numbered here by deploy block.
+ * (`0x5C3F…37C0`, `poolFactories()`), numbered here by deploy block. A fourth, of a later
+ * generation and under another registry, has its own header further down.
  *
  * VERIFIED 2026-12-27 against mainnet.base.org at blocks 75,997,980 to 75,999,079, for ALL THREE:
  *  - deploy block by binary search over `getCode` (27 or 28 reads each);
@@ -76,4 +77,49 @@ export const AERODROME_SLIPSTREAM_BASE_3: V3Deployment = {
   router: "0x698Cb2b6dd822994581fEa6eA4Fc755d1363A92F",
   multicall3: MULTICALL3_ADDRESS,
   deployBlock: 44_394_724n,
+};
+
+/**
+ * The fourth factory: the hook generation (its sources' paths say "metadex/V3"). It is not in the
+ * registry of the first three. Its own registry (`0x7b2A…3F3E`, `targetFactories()`) lists it with
+ * two factories that hold v2-style pools (349 and 30 of them), which are not registered here.
+ *
+ * VERIFIED 2026-12-27 against mainnet.base.org at blocks 76,012,097 to 76,015,828:
+ *  - deploy block by binary search over `getCode` (27 reads); 882 pools; spacings 1, 10, 50, 100,
+ *    150, 200, 250; `positionManager()` as below, which answers `factory()` with this factory;
+ *  - pools are ERC-1167 clones of `poolImplementation` (24,315 bytes, source on Sourcify): offline
+ *    CREATE2 equals the pool for 10 of 10, sampled from `allPools` and `getPool(WETH, USDC, spacing)`,
+ *    and each answers `factory()` with this factory; `slot0` is 6 words;
+ *  - a pool's fee comes from its swap hook (`hook-fees.ts`). `defaultSwapHook()` is the first hook
+ *    below; 2 of the 10 pools had the second set for them (WETH/cbBTC spacing 10, WETH/USDC spacing
+ *    100). The two hold the same 15,623 bytes, `DynamicSwapFeeHook` on Sourcify, and their MEV tax
+ *    modules the same 1,719 bytes, `PriorityFeeMevTaxModule` on Sourcify;
+ *  - the first hook's module taxes nothing (`priorityFeeMultiplier` 0). The second's has 350,000,
+ *    with `minThreshold` 0.3 gwei and `baseFeeFactor` 5, so its pools are withheld;
+ *  - 1,279 logs of three pools over 2,970 blocks: only `Swap`, `Mint`, `Burn`, `Collect` and
+ *    `CollectFees`, and the first three decode strictly as Uniswap's;
+ *  - `walkExactInput` at the hook's stored fee of the block gave the log's amount to the wei for
+ *    three swaps on first-hook pools, from the state one block earlier;
+ *  - the tracker's own readers at block 76,017,286 on the 10 pools: `readV3Snapshot` read three of
+ *    them whole, `V3PoolFees` gave 8 the fee an uncapped `fee()` answers and withheld the 2 of the
+ *    second hook.
+ *
+ * NOT VERIFIED:
+ *  - quoter and router are not known and are left as `zeroAddress` (the tracker calls neither);
+ *  - no creation log was read (none in the last 20,000 blocks); `PoolCreated` is the older
+ *    factories' by the factory's source.
+ */
+export const AERODROME_SLIPSTREAM_BASE_4: V3Deployment = {
+  chain: "BASE",
+  factory: "0x9CB220581b91b0C83223012FE69688b92aD07a76",
+  poolImplementation: "0x1642634C8CB1C9f1B84c9a1a08534F8c3F4E89f8",
+  swapHooks: [
+    { hook: "0xC0ed888AfE87ed1AcF01D9f19bB850159e3ce434", mevTaxModule: "0x29F12cE5Be3D88b56D245B7f4E969C518F799a4a" },
+    { hook: "0xfEEbF01e1895F0394E4FBb38a596AA4650314d7b", mevTaxModule: "0xACD3d4de221651d2aC6aD199DF2Bb9A5305A490c" },
+  ],
+  positionManager: "0x4857DB576eE0e45F10525eC59527BfD10beeC60b",
+  quoter: zeroAddress,
+  router: zeroAddress,
+  multicall3: MULTICALL3_ADDRESS,
+  deployBlock: 52_881_649n,
 };

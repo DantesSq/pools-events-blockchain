@@ -89,7 +89,7 @@ export interface V3Protocol {
   /** Write side only; read ABIs live in `core/abi.ts`. */
   readonly abis: { npm: Abi; router: Abi; quoter: Abi };
 
-  /** A list per chain: Aerodrome runs three Slipstream factories on BASE. Resolve by factory (`v3VenueBySourceId`). */
+  /** A list per chain: Aerodrome runs four Slipstream factories on BASE. Resolve by factory (`v3VenueBySourceId`). */
   readonly chains: Partial<Record<NormalizedChain, V3DeploymentSet>>;
 }
 
@@ -102,14 +102,20 @@ export interface V3Protocol {
 export interface V3MovingFees {
   /** Asked with every page of pool calls: what a pool's own answer is judged against. */
   venueCalls(deployment: V3Deployment): readonly ContractFunctionParameters[];
-  poolCall(deployment: V3Deployment, pool: Address): ContractFunctionParameters;
-  /** False when the deployment is no longer what the fork describes (another fee module): every pool then counts as moving. An answer is `undefined` where its call failed. */
+  /** What tells one pool's kind; `kind` gets their answers in this order. */
+  poolCalls(deployment: V3Deployment, pool: Address): readonly ContractFunctionParameters[];
+  /** False when the deployment is no longer what the fork describes (another fee module), which is logged once. An answer is `undefined` where its call failed. */
   describes(deployment: V3Deployment, venueAnswers: readonly unknown[]): boolean;
-  /** True when it cannot tell: a pool wrongly called steady would be published with an old fee. */
-  moves(deployment: V3Deployment, venueAnswers: readonly unknown[], poolAnswer: unknown): boolean;
+  /** Never "steady" when it cannot tell: a pool wrongly called steady would be published with an old fee. */
+  kind(deployment: V3Deployment, venueAnswers: readonly unknown[], poolAnswers: readonly unknown[]): V3FeeKind;
   /** Gas of one call. A page of reads has to stay under an endpoint's gas limit for one `eth_call`. */
-  readonly gas: { readonly movingFee: number; readonly steadyFee: number; readonly poolCall: number };
+  gas(deployment: V3Deployment): V3FeeReadGas;
 }
+
+/** "withheld": a swap in the pool pays something its fee read does not answer, so the pool gets no fee and no record. */
+export type V3FeeKind = "steady" | "moving" | "withheld";
+
+export type V3FeeReadGas = { readonly movingFee: number; readonly steadyFee: number; readonly poolCall: number };
 
 export interface V3Venue {
   protocol: V3Protocol;

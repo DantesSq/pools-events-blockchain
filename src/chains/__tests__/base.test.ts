@@ -60,12 +60,12 @@ describe("BASE's block settings", () => {
 });
 
 describe("BASE's contracts", () => {
-  it("are discovered from the first blocks found on chain on 2026-12-17, Aerodrome's a day later, Slipstream's three factories on 2026-12-27", () => {
+  it("are discovered from the first blocks found on chain on 2026-12-17, Aerodrome's a day later, Slipstream's four factories on 2026-12-27", () => {
     const found = discoveryDeployments("BASE").map(({ target, deployBlock }) => [`${target.family}:${target.protocol}`, deployBlock]);
     expect(found).toEqual([
       ["v2:uniswap", 6_601_915n], ["v2:sushiswap", 2_631_214n], ["v2:aerodrome", 3_200_559n],
       ["v3:uniswap", 1_371_680n], ["v3:sushiswap", 1_759_510n], ["v3:pancakeswap", 2_912_007n],
-      ["v3:aerodrome", 13_843_704n], ["v3:aerodrome", 36_953_918n], ["v3:aerodrome", 44_394_724n],
+      ["v3:aerodrome", 13_843_704n], ["v3:aerodrome", 36_953_918n], ["v3:aerodrome", 44_394_724n], ["v3:aerodrome", 52_881_649n],
       ["v4:uniswap", 25_350_988n],
     ]);
     expect(stateStreamScopes("BASE").map(({ family }) => family)).toEqual(["v2", "v3", "v4"]);

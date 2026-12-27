@@ -45,3 +45,20 @@ export const SLIPSTREAM_FEE_MODULE_ABI = parseAbi([
   "function defaultScalingFactor() view returns (uint256)",
   "function dynamicFeeConfig(address pool) view returns (uint24 baseFee, uint24 feeCap, uint64 scalingFactor, bool initialFeeEnabled, uint24 initialFee)",
 ]);
+
+/** The hook generation's factory: a pool's own hook, or the factory's default where it has none. */
+export const SLIPSTREAM_HOOK_FACTORY_ABI = parseAbi([
+  "function getPoolSwapHook(address pool) view returns (address)",
+]);
+
+/** `DynamicSwapFeeHook`, verified on Sourcify. Its `dynamicFeeConfig` is the fee module's. */
+export const SLIPSTREAM_SWAP_HOOK_ABI = parseAbi([
+  "function mevTaxModule() view returns (address)",
+  "function defaultScalingFactor() view returns (uint256)",
+  "function dynamicFeeConfig(address pool) view returns (uint24 baseFee, uint24 feeCap, uint64 scalingFactor, bool initialFeeEnabled, uint24 initialFee)",
+]);
+
+/** `PriorityFeeMevTaxModule`, verified on Sourcify. */
+export const SLIPSTREAM_MEV_TAX_ABI = parseAbi([
+  "function priorityFeeMultiplier() view returns (uint64)",
+]);

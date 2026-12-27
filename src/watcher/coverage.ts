@@ -26,7 +26,7 @@ export function readCoverage(path: string, chain: NormalizedChain): Coverage[] {
   }
 }
 
-/** A problem is keyed by its label, so a protocol's second factory on a chain (Slipstream has three on Base) is named with its address. */
+/** A problem is keyed by its label, so a protocol's second factory on a chain (Slipstream has four on Base) is named with its address. */
 export function coverageLabel(deployment: DiscoveryDeployment, all: readonly DiscoveryDeployment[]): string {
   const { family, protocol, sourceAddress } = deployment.target;
   const alone = all.filter(({ target }) => target.family === family && target.protocol === protocol).length === 1;

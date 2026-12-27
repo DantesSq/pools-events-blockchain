@@ -346,6 +346,13 @@ maybe("Redis publisher", () => {
     await readFees(1_600n);
     expect(await p.publishV3(stream, timed(9), fees)).toEqual({ kind: "published", records: 1, removed: 0 });
     expect(await published()).toMatchObject({ fee: 131, tickSpacing: 150 });
+
+    // a pool that loses its fee (a failed read, or a fork that withholds it) leaves Redis, at a head that stands still too
+    answer = "revert";
+    await readFees(1_900n);
+    expect(fees.get(id)).toBeUndefined();
+    expect(await p.publishV3(stream, timed(9), fees)).toEqual({ kind: "published", records: 0, removed: 1 });
+    expect(await published()).toBeNull();
   });
 
   it("leaves out a v3 pool without liquidity, without a band, or with a state seen to be wrong, until liquidity arrives", async () => {

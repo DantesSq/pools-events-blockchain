@@ -114,7 +114,7 @@ describe("the discovery coverage the watcher reads", () => {
     const labels = deployments.map((deployment) => coverageLabel(deployment, deployments));
     expect(new Set(labels).size).toBe(deployments.length);
     expect(labels).toContain("v3:uniswap");
-    expect(labels.filter((label) => label.startsWith("v3:aerodrome:0x"))).toHaveLength(3);
+    expect(labels.filter((label) => label.startsWith("v3:aerodrome:0x"))).toHaveLength(4);
   });
 
   it("cannot be read from a database that is not there, and none is made", () => {

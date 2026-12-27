@@ -43,6 +43,11 @@ export interface V3TickMutationDeclaration {
   readonly evidence: string;
 }
 
+export interface V3SwapHook {
+  hook: Address;
+  mevTaxModule: Address;
+}
+
 /**
  * Everything needed to talk to one protocol on one chain.
  *
@@ -67,6 +72,11 @@ export interface V3Deployment {
   poolImplementation?: Address;
   /** Slipstream only: `factory.swapFeeModule()` as verified. The factory's owner can replace it, which `V3MovingFees.describes` then reports. */
   feeModule?: Address;
+  /**
+   * Slipstream's hook generation only, in place of `feeModule`: the swap hooks whose code was read,
+   * each with the MEV tax module it named then. A pool on any other hook has no fee to publish.
+   */
+  swapHooks?: readonly V3SwapHook[];
   positionManager: Address;
   quoter: Address;
   router: Address;

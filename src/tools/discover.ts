@@ -47,7 +47,7 @@ import type { NormalizedChain } from "@/types/chains";
  *    carries neither fee nor tick spacing.
  *
  * `--factory=<address>` names the deployment where a protocol has several on one chain (Aerodrome's
- * Slipstream on Base has three); without it such a run stops and lists them.
+ * Slipstream on Base has four); without it such a run stops and lists them.
  *
  * Both budgets are required. Requests count individual RPC actions (including batch members and
  * failed attempts) and subgraph or HyperSync HTTP attempts. Time and signal stops prevent new requests;

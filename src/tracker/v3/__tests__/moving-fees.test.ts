@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { Address } from "viem";
-import { AERODROME_SLIPSTREAM_BASE_1, AERODROME_SLIPSTREAM_BASE_2 } from "@/pools/v3/protocols/aerodrome/chains/base";
+import { AERODROME_SLIPSTREAM_BASE_1, AERODROME_SLIPSTREAM_BASE_2, AERODROME_SLIPSTREAM_BASE_4 } from "@/pools/v3/protocols/aerodrome/chains/base";
 import type { TokenPairPool } from "../../db/repositories/pools";
 import { branch, chainHarness, hash, type MulticallQuery } from "../../state/__tests__/fixtures/chain";
 import { V3PoolFees } from "../fees/pool-fees";
@@ -213,5 +213,112 @@ describe("Slipstream's moving fees", () => {
     x.fee.set(STEADY, 95);
     await x.update(990n);
     expect(x.fees.get(STEADY)).toEqual({ fee: 95 });
+  });
+});
+
+const HOOK_FACTORY = AERODROME_SLIPSTREAM_BASE_4.factory.toLowerCase() as Address;
+const [FREE_HOOK, TAXED_HOOK] = AERODROME_SLIPSTREAM_BASE_4.swapHooks!.map(({ hook }) => hook.toLowerCase() as Address);
+const [FREE_MODULE, TAXED_MODULE] = AERODROME_SLIPSTREAM_BASE_4.swapHooks!.map(({ mevTaxModule }) => mevTaxModule.toLowerCase() as Address);
+const FREE: Address = "0x4a7af46bc8abc00048c6c7920a1488daf568366c";
+const QUIET: Address = "0xfadc8dbddb0c1356c766bd8f1336df42c2d0b0a5";
+const TAXED: Address = "0x2a430bebd2082d8e05d56d64dede8944279bbc24";
+
+function hookSetup(pools: readonly Address[] = [FREE, QUIET, TAXED]) {
+  const t = chainHarness(branch(1));
+  const hookOf = new Map<Address, Address>([[TAXED, TAXED_HOOK!]]);
+  const multiplier = new Map<Address, bigint>([[FREE_MODULE!, 0n], [TAXED_MODULE!, 350_000n]]);
+  const moduleOf = new Map<Address, Address>([[FREE_HOOK!, FREE_MODULE!], [TAXED_HOOK!, TAXED_MODULE!]]);
+  const asked: MulticallQuery[] = [];
+  const warnings: string[] = [];
+  t.onMulticall((query) => {
+    asked.push(query);
+    return query.contracts.map(({ address, functionName, args }) => {
+      const to = address.toLowerCase() as Address;
+      if (functionName === "mevTaxModule") return { status: "success", result: moduleOf.get(to) };
+      if (functionName === "defaultScalingFactor") return { status: "success", result: 0n };
+      if (functionName === "priorityFeeMultiplier") return { status: "success", result: multiplier.get(to) };
+      if (functionName === "getPoolSwapHook") return { status: "success", result: hookOf.get((args![0] as Address).toLowerCase() as Address) ?? FREE_HOOK };
+      // a hook answers a pool that is not its own with an empty setting
+      if (functionName === "dynamicFeeConfig") return { status: "success", result: (args![0] as Address).toLowerCase() === FREE && to === FREE_HOOK ? [260, 3000, 41_600_000n, false, 0] : [0, 0, 0n, false, 0] };
+      return { status: "success", result: 300 };
+    });
+  });
+  const fees = new V3PoolFees({
+    pool: t.pool,
+    config: { chain: "BASE", multicall3: t.config.multicall3, blockTimeMs: 200 },
+    log: { warn: (message: string) => { warnings.push(message); } },
+  });
+  const rows = pools.map((poolId): TokenPairPool => ({ poolId, sourceAddress: HOOK_FACTORY, protocol: "aerodrome", token0: WETH, token1: USDC, tickSpacing: 50, hooks: null, fee: null }));
+  const update = (block: bigint) => fees.update(pools, () => rows, at(block));
+  const feeCalls = (query: MulticallQuery) => query.contracts.filter(({ functionName }) => functionName === "fee").map(({ address }) => address.toLowerCase());
+  return { fees, hookOf, multiplier, moduleOf, asked, warnings, update, feeCalls };
+}
+
+describe("the fourth Slipstream factory's fees, which a swap hook sets", () => {
+  it("gives a fee to the pools of the hook that taxes nothing and none to the taxed hook's, which it counts in one line", async () => {
+    const x = hookSetup();
+    await x.update(1_000n);
+    expect(x.asked).toHaveLength(1);
+    expect(x.fees.get(FREE)).toEqual({ fee: 300 });
+    expect(x.fees.get(QUIET)).toEqual({ fee: 300 });
+    expect(x.fees.get(TAXED)).toBeUndefined();
+    expect(x.warnings).toHaveLength(1);
+    expect(x.warnings[0]).toContain(`${AERODROME_SLIPSTREAM_BASE_4.factory} has 1 pools withheld at 1000`);
+
+    // only the moving pool is read between the minutes
+    await x.update(1_010n);
+    expect(x.feeCalls(x.asked[1]!)).toEqual([FREE]);
+    await x.update(1_000n + MINUTE);
+    expect(x.feeCalls(x.asked[2]!).sort()).toEqual([FREE, QUIET, TAXED].sort());
+    expect(x.fees.get(TAXED)).toBeUndefined();
+    expect(x.warnings).toHaveLength(1);
+  });
+
+  it("takes the fees away when a hook's tax is switched on or a pool moves to an unknown hook, and gives one when a tax is switched off", async () => {
+    const x = hookSetup();
+    await x.update(1_000n);
+    x.multiplier.set(FREE_MODULE!, 1n);
+    x.multiplier.set(TAXED_MODULE!, 0n);
+    // the change is seen with the moving pool's read and takes the fee of every pool of that hook in the same cycle, the one not read too
+    await x.update(1_010n);
+    expect(x.feeCalls(x.asked[1]!)).toEqual([FREE]);
+    expect(x.fees.get(FREE)).toBeUndefined();
+    expect(x.fees.get(QUIET)).toBeUndefined();
+    expect(x.fees.get(TAXED)).toBeUndefined();
+    expect(x.warnings.at(-1)).toContain("has 2 pools withheld at 1010");
+    // a pool that gains a fee has it read at the next cycle, not a minute later
+    await x.update(1_020n);
+    expect(x.fees.get(FREE)).toBeUndefined();
+    expect(x.fees.get(QUIET)).toBeUndefined();
+    expect(x.fees.get(TAXED)).toEqual({ fee: 300 });
+
+    x.multiplier.set(FREE_MODULE!, 0n);
+    x.hookOf.set(QUIET, USDC);
+    await x.update(1_020n + MINUTE);
+    expect(x.fees.get(FREE)).toEqual({ fee: 300 });
+    expect(x.fees.get(QUIET)).toBeUndefined();
+    expect(x.warnings.at(-1)).toContain("has 1 pools withheld");
+  });
+
+  it("says once that a hook names another tax module, and withholds that hook's pools", async () => {
+    const x = hookSetup();
+    x.moduleOf.set(FREE_HOOK!, TAXED_MODULE!);
+    await x.update(1_000n);
+    await x.update(1_010n);
+    expect(x.fees.get(FREE)).toBeUndefined();
+    expect(x.fees.get(QUIET)).toBeUndefined();
+    expect(x.warnings.filter((line) => line.includes("did not answer as its fee source is described"))).toHaveLength(1);
+    expect(x.warnings.filter((line) => line.includes("has 3 pools withheld"))).toHaveLength(1);
+  });
+
+  it("plans a hook pool's read at 200,000 gas and its three kind calls: 25 pools a request", async () => {
+    const pools = manyPools(100);
+    const x = hookSetup(pools);
+    await x.update(1_000n);
+    expect(x.asked).toHaveLength(3);
+    expect(x.asked.map((query) => x.feeCalls(query).length)).toEqual([25, 25, 25]);
+    expect(x.asked[0]!.contracts.slice(0, 6).map(({ functionName }) => functionName)).toEqual([
+      "mevTaxModule", "defaultScalingFactor", "priorityFeeMultiplier", "mevTaxModule", "defaultScalingFactor", "priorityFeeMultiplier",
+    ]);
   });
 });
